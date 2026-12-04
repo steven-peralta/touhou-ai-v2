@@ -29,10 +29,10 @@ cdef class Enemy(Element):
     cpdef set_hitbox(self, double width, double height)
     cpdef get_hitbox(self)
     cpdef set_bullet_attributes(self, type_, anim, sprite_idx_offset,
-                                unsigned long bullets_per_shot,
-                                unsigned long number_of_shots, double speed,
+                                long bullets_per_shot,
+                                long number_of_shots, double speed,
                                 double speed2, launch_angle, angle, flags)
-    cpdef set_bullet_launch_interval(self, long value, unsigned long start=*)
+    cpdef set_bullet_launch_interval(self, long value, bint delayed=*)
     cpdef fire(self, offset=*, bullet_attributes=*, tuple launch_pos=*)
     cpdef new_laser(self, unsigned long variant, laser_type, sprite_idx_offset,
                     double angle, speed, start_offset, end_offset, max_length,

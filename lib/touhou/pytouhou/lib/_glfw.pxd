@@ -30,6 +30,7 @@ cdef extern from "GLFW/glfw3.h" nogil:
     GLFWwindow* glfwCreateWindow(int width, int height, const char* title, GLFWmonitor* monitor, GLFWwindow* share)
     void glfwDestroyWindow(GLFWwindow* window)
     void glfwSetWindowShouldClose(GLFWwindow* window, int value)
+    void glfwGetFramebufferSize(GLFWwindow* window, int* width, int* height)
 
     GLFWmonitor* glfwGetPrimaryMonitor()
     GLFWmonitor* glfwGetWindowMonitor(GLFWwindow* window)

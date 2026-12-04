@@ -26,3 +26,4 @@ cdef class Window:
     cdef list get_events(self)
     cdef int get_keystate(self) nogil
     cdef void toggle_fullscreen(self) nogil
+    cdef tuple get_framebuffer_size(self)

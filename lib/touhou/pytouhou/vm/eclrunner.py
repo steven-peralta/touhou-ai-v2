@@ -19,6 +19,23 @@ from pytouhou.utils.helpers import get_logger
 
 from pytouhou.vm.common import MetaRegistry, instruction
 
+from struct import pack, unpack
+
+
+def f32(x):
+    """Round to single precision, like the original's f32 variables."""
+    return unpack('<f', pack('<f', x))[0]
+
+
+def c_div(a, b):
+    """C integer division (truncates toward zero)."""
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b >= 0) else -q
+
+
+def c_mod(a, b):
+    return a - b * c_div(a, b)
+
 logger = get_logger(__name__)
 
 
@@ -268,9 +285,10 @@ class ECLRunner(metaclass=MetaRegistry):
         Warning: the relative offset has been translated to an instruction pointer
         by the ECL parsing code (see pytouhou.formats.ecl).
         """
+        # EclManager: the decremented counter is always written back; jump while it is > 0.
         counter_value = self._getval(variable_id) - 1
+        self._setval(variable_id, counter_value)
         if counter_value > 0:
-            self._setval(variable_id, counter_value)
             self.frame, self.instruction_pointer = frame, instruction_pointer
 
 
@@ -284,19 +302,27 @@ class ECLRunner(metaclass=MetaRegistry):
     def set_random_int(self, variable_id, maxval):
         """Set the specified variable to a random int in the [0, maxval) range.
         """
-        self._setval(variable_id, int(self._getval(maxval) * self._game.prng.rand_double()))
+        # GetRandomU32InRange: u32 % range, no draw when the range is 0.
+        self._setval(variable_id, self._game.prng.rand_uint32_range(self._getval(maxval) & 0xffffffff))
+
+
+    @instruction(7)
+    def set_random_int2(self, variable_id, maxval, minval):
+        value = self._game.prng.rand_uint32_range(self._getval(maxval) & 0xffffffff)
+        self._setval(variable_id, (value + self._getval(minval) + 2**31) % 2**32 - 2**31)
 
 
     @instruction(8)
     def set_random_float(self, variable_id, maxval):
         """Set the specified variable to a random float in [0, maxval) range.
         """
-        self._setval(variable_id, self._getval(maxval) * self._game.prng.rand_double())
+        self._setval(variable_id, f32(self._game.prng.rand_double() * self._getval(maxval)))
 
 
     @instruction(9)
     def set_random_float2(self, variable_id, amp, minval):
-        self._setval(variable_id, self._getval(minval) + self._getval(amp) * self._game.prng.rand_double())
+        value = f32(self._game.prng.rand_double() * self._getval(amp))
+        self._setval(variable_id, f32(value + self._getval(minval)))
 
 
     @instruction(10)
@@ -329,12 +355,12 @@ class ECLRunner(metaclass=MetaRegistry):
     @instruction(16)
     def divide_int(self, variable_id, a, b):
         #TODO: takes only ints.
-        self._setval(variable_id, self._getval(a) // self._getval(b))
+        self._setval(variable_id, c_div(self._getval(a), self._getval(b)))
 
 
     @instruction(17)
     def modulo(self, variable_id, a, b):
-        self._setval(variable_id, self._getval(a) % self._getval(b))
+        self._setval(variable_id, c_mod(self._getval(a), self._getval(b)))
 
 
     @instruction(18)
@@ -618,6 +644,36 @@ class ECLRunner(metaclass=MetaRegistry):
                                           flags)
 
 
+    @instruction(72)
+    def set_bullet_attributes_72(self, anim, sprite_idx_offset, bullets_per_shot,
+                               number_of_shots, speed, speed2, launch_angle,
+                               angle, flags):
+        self._enemy.set_bullet_attributes(72, anim,
+                                          self._getval(sprite_idx_offset),
+                                          self._getval(bullets_per_shot),
+                                          self._getval(number_of_shots),
+                                          self._getval(speed),
+                                          self._getval(speed2),
+                                          self._getval(launch_angle),
+                                          self._getval(angle),
+                                          flags)
+
+
+    @instruction(73)
+    def set_bullet_attributes_73(self, anim, sprite_idx_offset, bullets_per_shot,
+                               number_of_shots, speed, speed2, launch_angle,
+                               angle, flags):
+        self._enemy.set_bullet_attributes(73, anim,
+                                          self._getval(sprite_idx_offset),
+                                          self._getval(bullets_per_shot),
+                                          self._getval(number_of_shots),
+                                          self._getval(speed),
+                                          self._getval(speed2),
+                                          self._getval(launch_angle),
+                                          self._getval(angle),
+                                          flags)
+
+
     @instruction(74)
     def set_bullet_attributes6(self, anim, sprite_idx_offset, bullets_per_shot,
                                number_of_shots, speed, speed2, launch_angle,
@@ -657,7 +713,7 @@ class ECLRunner(metaclass=MetaRegistry):
 
     @instruction(77)
     def set_bullet_interval_ex(self, value):
-        self._enemy.set_bullet_launch_interval(value, self._game.prng.rand_uint32())
+        self._enemy.set_bullet_launch_interval(value, delayed=True)
 
 
     @instruction(78)

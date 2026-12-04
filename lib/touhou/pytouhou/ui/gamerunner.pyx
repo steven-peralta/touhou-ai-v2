@@ -104,7 +104,10 @@ cdef class GameRunner(Runner):
 
     cdef bint start(self) except True:
         if self.renderer is not None:
-            self.set_renderer_size(self.width, self.height)
+            size = self.window.get_framebuffer_size() if self.window is not None else None
+            if size is None:
+                size = self.width, self.height
+            self.set_renderer_size(size[0], size[1])
             self.renderer.start(self.common)
 
 
@@ -138,7 +141,7 @@ cdef class GameRunner(Runner):
             keystate = self.window.get_keystate()
         else:
             try:
-                keystate = self.keys.next()
+                keystate = next(self.keys)
             except StopIteration:
                 keystate = 0
                 if self.skip:

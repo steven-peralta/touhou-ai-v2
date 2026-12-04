@@ -69,5 +69,17 @@ cdef class Random:
 
 
     cpdef double rand_double(self):
-        # 102h.exe@0x41e820
-        return self.rand_uint32() / <double>0x100000000
+        # 102h.exe@0x41e820, Rng::GetRandomF32: (f32)u32 / (f32)0xFFFFFFFF, in single precision
+        # ((f32)0xFFFFFFFF rounds to 2^32, and the result can be exactly 1.0).
+        cdef float value = <float>self.rand_uint32()
+        return <float>(value / <float>4294967296.0)
+
+
+    cpdef unsigned short rand_uint16_range(self, unsigned short range_):
+        # Rng::GetRandomU16InRange: no draw when the range is 0.
+        return self.rand_uint16() % range_ if range_ != 0 else 0
+
+
+    cpdef unsigned int rand_uint32_range(self, unsigned int range_):
+        # Rng::GetRandomU32InRange: no draw when the range is 0.
+        return self.rand_uint32() % range_ if range_ != 0 else 0

@@ -112,6 +112,11 @@ cdef class Window:
         # TODO: save the previous size.
         glfwSetWindowMonitor(self.window, monitor, 0, 0, 640, 480, 60)
 
+    cdef tuple get_framebuffer_size(self):
+        cdef int width, height
+        glfwGetFramebufferSize(self.window, &width, &height)
+        return width, height
+
     cdef int get_keystate(self) nogil:
         cdef int keystate = 0
         if glfwGetKey(self.window, GLFW_KEY_Z):

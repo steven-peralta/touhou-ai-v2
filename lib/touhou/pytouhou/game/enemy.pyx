@@ -21,6 +21,59 @@ from pytouhou.game.laser cimport Laser, PlayerLaser
 from pytouhou.game.effect cimport Effect
 
 
+# Fixed-point helpers matching the EoSD decompilation (GameManager.hpp, Global.cpp).
+cdef double PI_F = <float>3.14159265358979323846
+cdef double TWO_PI = <float>6.28318530717958647692
+
+
+cdef inline long c_div(long a, long b):
+    """C integer division (truncates toward zero)."""
+    cdef long q = a // b
+    if q < 0 and q * b != a:
+        q += 1
+    return q
+
+
+cdef inline long rank_lerp_int(long rank, long low, long high):
+    """GameManager::RankLerpInt: rank * (high - low) / 32 + low, in C integer arithmetic."""
+    return c_div(rank * (high - low), 32) + low
+
+
+cdef inline double rank_lerp_float(long rank, double low, double high):
+    return <float>(<float>(rank * <float>(high - low)) / <float>32.) + <float>low
+
+
+cpdef double reduce_angle(double angle):
+    """ReduceAngleAdd(angle, 0): wrap into [-pi, pi], at most 17 steps."""
+    cdef long i = 0
+    cdef float a = <float>angle
+    while a > PI_F:
+        a = a - <float>TWO_PI
+        if i > 16:
+            break
+        i += 1
+    while a < -PI_F:
+        a = a + <float>TWO_PI
+        if i > 16:
+            break
+        i += 1
+    return a
+
+
+cpdef double angle_to_player(player, tuple pos):
+    """Player::AngleToPlayer: straight down when the positions coincide."""
+    cdef float rel_x = <float>(player.x - pos[0])
+    cdef float rel_y = <float>(player.y - pos[1])
+    if rel_x == 0. and rel_y == 0.:
+        return <float>(PI_F / 2.)
+    return <float>atan2(rel_y, rel_x)
+
+
+# Damage per frame a bomb deals to each enemy. EoSD bombs differ per shot type; this is an
+# approximation (spellcards divide it by 7, so a 240-frame bomb takes ~240 off a spellcard).
+cdef long BOMB_DAMAGE = 8
+
+
 cdef class Callback:
     def __init__(self, function=None, args=()):
         self.function = function
@@ -137,20 +190,27 @@ cdef class Enemy(Element):
 
 
     cpdef set_bullet_attributes(self, type_, anim, sprite_idx_offset,
-                                unsigned long bullets_per_shot,
-                                unsigned long number_of_shots, double speed,
+                                long bullets_per_shot,
+                                long number_of_shots, double speed,
                                 double speed2, launch_angle, angle, flags):
-        cdef double speed_a, speed_b
-        cdef long nb_a, nb_b, shots_a, shots_b
-
-        # Apply difficulty-specific modifiers
+        # ECL ops 67-75 (EclManager.cpp): rank adjusts the counts and speeds when the op runs.
+        cdef long rank = self._game.difficulty
         speed_a, speed_b, nb_a, nb_b, shots_a, shots_b = self.difficulty_coeffs
-        diff_coeff = self._game.difficulty / 32.
 
-        speed += speed_a * (1. - diff_coeff) + speed_b * diff_coeff
-        speed2 += (speed_a * (1. - diff_coeff) + speed_b * diff_coeff) / 2.
-        bullets_per_shot += <long>(nb_a * (1. - diff_coeff) + nb_b * diff_coeff)
-        number_of_shots += <long>(shots_a * (1. - diff_coeff) + shots_b * diff_coeff)
+        bullets_per_shot += rank_lerp_int(rank, nb_a, nb_b)
+        if bullets_per_shot <= 0:
+            bullets_per_shot = 1
+        number_of_shots += rank_lerp_int(rank, shots_a, shots_b)
+        if number_of_shots <= 0:
+            number_of_shots = 1
+        launch_angle = reduce_angle(launch_angle)
+        if speed != 0.:
+            speed = <float>(speed + rank_lerp_float(rank, speed_a, speed_b))
+            if speed < 0.3:
+                speed = <float>0.3
+        speed2 = <float>(speed2 + <float>(rank_lerp_float(rank, speed_a, speed_b) / <float>2.))
+        if speed2 < 0.3:
+            speed2 = <float>0.3
 
         self.bullet_attributes = (type_, anim, sprite_idx_offset, bullets_per_shot,
                                   number_of_shots, speed, speed2, launch_angle,
@@ -159,21 +219,25 @@ cdef class Enemy(Element):
             self.fire()
 
 
-    cpdef set_bullet_launch_interval(self, long value, unsigned long start=0):
-        # Apply difficulty-specific modifiers:
-        #TODO: check every value possible! Look around 102h.exe@0x408720
-        value -= value * (self._game.difficulty - 16) // 80
-
+    cpdef set_bullet_launch_interval(self, long value, bint delayed=False):
+        # ECL ops 76/77: interval += RankLerpInt(interval/5, -interval/5); op 77 starts the timer at
+        # a random point, drawing only when the interval is non-zero.
+        value += rank_lerp_int(self._game.difficulty, c_div(value, 5), -c_div(value, 5))
         self.bullet_launch_interval = value
-        self.bullet_launch_timer = start % value if value > 0 else 0
+        if delayed:
+            if value != 0:
+                self.bullet_launch_timer = self._game.prng.rand_uint32_range(<unsigned int>value)
+        else:
+            self.bullet_launch_timer = 0
 
 
     cpdef fire(self, offset=None, bullet_attributes=None, tuple launch_pos=None):
-        cdef unsigned long type_, bullets_per_shot, number_of_shots
-        cdef double speed, speed2, launch_angle, angle
+        """BulletManager::SpawnBulletPattern: count2 layers of count1 bullets."""
+        cdef long type_, count1, count2, layer, i
+        cdef double speed1, speed2, angle1, angle2, aim, bullet_angle, bullet_speed
 
-        (type_, type_idx, sprite_idx_offset, bullets_per_shot, number_of_shots,
-         speed, speed2, launch_angle, angle, flags) = bullet_attributes or self.bullet_attributes
+        (type_, type_idx, sprite_idx_offset, count1, count2,
+         speed1, speed2, angle1, angle2, flags) = bullet_attributes or self.bullet_attributes
 
         bullet_type = self._game.bullet_types[type_idx]
 
@@ -181,47 +245,53 @@ cdef class Enemy(Element):
             ox, oy = offset or self.bullet_launch_offset
             launch_pos = self.x + ox, self.y + oy
 
-        if speed < 0.3 and speed != 0.0:
-            speed = 0.3
-        if speed2 < 0.3:
-            speed2 = 0.3
-
-        self.bullet_launch_timer = 0
-
         player = self.select_player()
-
-        if type_ in (67, 69, 71):
-            launch_angle += self.get_angle(player, launch_pos)
-        if type_ == 71 and bullets_per_shot % 2 or type_ in (69, 70) and not bullets_per_shot % 2:
-            launch_angle += pi / bullets_per_shot
-        if type_ != 75:
-            launch_angle -= angle * (bullets_per_shot - 1) / 2.
+        aim = angle_to_player(player, launch_pos)
 
         bullets = self._game.bullets
         nb_bullets_max = self._game.nb_bullets_max
+        prng = self._game.prng
 
-        for shot_nb in range(number_of_shots):
-            shot_speed = speed if shot_nb == 0 else speed + (speed2 - speed) * float(shot_nb) / float(number_of_shots)
-            bullet_angle = launch_angle
-            if type_ in (69, 70, 71, 74):
-                launch_angle += angle
-            for bullet_nb in range(bullets_per_shot):
-                if nb_bullets_max is not None and len(bullets) == nb_bullets_max:
-                    break
-
-                if type_ == 75: # 102h.exe@0x4138cf
-                    bullet_angle = self._game.prng.rand_double() * (launch_angle - angle) + angle
-                if type_ in (74, 75): # 102h.exe@0x4138cf
-                    shot_speed = self._game.prng.rand_double() * (speed - speed2) + speed2
+        for layer in range(count2):
+            for i in range(count1):
+                if nb_bullets_max is not None and len(bullets) >= nb_bullets_max:
+                    return
+                bullet_angle = 0.
+                bullet_speed = <float>(speed1 - <float>(<float>(speed1 - speed2) * layer) / count2)
+                if type_ in (67, 68):  # fan
+                    if count1 & 1:
+                        bullet_angle += ((i + 1) // 2) * angle2
+                    else:
+                        bullet_angle += (i // 2) * angle2 + angle2 * 0.5
+                    if i & 1:
+                        bullet_angle *= -1.
+                    if type_ == 67:
+                        bullet_angle += aim
+                    bullet_angle += angle1
+                elif type_ in (69, 70):  # circle
+                    if type_ == 69:
+                        bullet_angle += aim
+                    bullet_angle += i * TWO_PI / count1
+                    bullet_angle += layer * angle2 + angle1
+                elif type_ in (71, 72):  # offset circle
+                    if type_ == 71:
+                        bullet_angle += aim
+                    bullet_angle += PI_F / count1
+                    bullet_angle += i * TWO_PI / count1
+                    bullet_angle += angle1
+                elif type_ == 73:  # random angle
+                    bullet_angle = prng.rand_double() * (angle1 - angle2) + angle2
+                elif type_ == 74:  # random speed
+                    bullet_speed = prng.rand_double() * (speed1 - speed2) + speed2
+                    bullet_angle += i * TWO_PI / count1
+                    bullet_angle += layer * angle2 + angle1
+                elif type_ == 75:  # random angle and speed
+                    bullet_angle = prng.rand_double() * (angle1 - angle2) + angle2
+                    bullet_speed = prng.rand_double() * (speed1 - speed2) + speed2
                 bullets.append(Bullet(launch_pos, bullet_type, sprite_idx_offset,
-                                      bullet_angle, shot_speed,
+                                      reduce_angle(<float>bullet_angle), <float>bullet_speed,
                                       self.extended_bullet_attributes,
                                       flags, player, self._game))
-
-                if type_ in (69, 70, 71, 74):
-                    bullet_angle += 2. * pi / bullets_per_shot
-                else:
-                    bullet_angle += angle
 
 
     cpdef new_laser(self, unsigned long variant, laser_type, sprite_idx_offset,
@@ -389,6 +459,12 @@ cdef class Enemy(Element):
                 damages += laser.damage
                 self._game.sfx_player.play('damage00.wav')
                 self.drop_particles(1, 1) #TODO: don’t call each frame.
+
+        # Bombs hit every enemy on screen
+        if self.is_visible(self._game.width, self._game.height):
+            for player in self._game.players:
+                if player.bomb_active:
+                    damages += BOMB_DAMAGE
 
         # Check for enemy-player collisions
         ex1, ex2 = ex - ehalf_size_x * 2. / 3., ex + ehalf_size_x * 2. / 3.
@@ -572,10 +648,11 @@ cdef class Enemy(Element):
                                                self.automatic_orientation)
 
 
-        if self.bullet_launch_interval != 0:
+        if self.life > 0 and self.bullet_launch_interval > 0:
             self.bullet_launch_timer += 1
-            if self.bullet_launch_timer == self.bullet_launch_interval:
+            if self.bullet_launch_timer >= self.bullet_launch_interval:
                 self.fire()
+                self.bullet_launch_timer = 0
 
         # Check collisions
         if self.touchable:
