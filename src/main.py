@@ -7,7 +7,7 @@ from eval import eval_model
 from record import record
 from reward_report import reward_report
 from video import record_video
-from train import train
+from train import train, pretrain_only
 
 parser = argparse.ArgumentParser(description='Touhou AI')
 parser.add_argument('--train', action='store_true', help='Train model')
@@ -53,6 +53,7 @@ parser.add_argument('--lives', default=int(os.getenv('LIVES', '0')), type=int, h
 parser.add_argument('--lives-envs', default=os.getenv('LIVES_ENVS'), type=str, help='Per-env lives for training, e.g. "4:1,10:3" = 4 mortal envs then 10 envs with 3 lives; the rest use --lives')
 parser.add_argument('--eval-lives', default=int(os.getenv('EVAL_LIVES', '1')), type=int, help='Lives of the eval env (1 = mortal, as before)')
 parser.add_argument('--pretrain-demos', default=os.getenv('PRETRAIN_DEMOS'), type=str, help='Directory of recorded demonstrations to behavior-clone before PPO training')
+parser.add_argument('--pretrain-only', action='store_true', help='Behavior-clone --pretrain-demos into a new (or --load) model and save it; no PPO, no wandb')
 parser.add_argument('--pretrain-epochs', default=int(os.getenv('PRETRAIN_EPOCHS', '10')), type=int, help='Behavior cloning epochs')
 parser.add_argument('--pretrain-batch-size', default=int(os.getenv('PRETRAIN_BATCH_SIZE', '256')), type=int, help='Behavior cloning batch size')
 parser.add_argument('--pretrain-learning-rate', default=float(os.getenv('PRETRAIN_LEARNING_RATE', '3e-4')), type=float, help='Behavior cloning learning rate')
@@ -62,6 +63,7 @@ parser.add_argument('--reward-report', action='store_true', help='Run the loaded
 parser.add_argument('--hit-penalty', default=float(os.getenv('HIT_PENALTY', '2.0')), type=float, help='Penalty per hit in invincible (training) envs')
 parser.add_argument('--score-reward-scale', default=float(os.getenv('SCORE_REWARD_SCALE', '0.1')), type=float, help='Multiplier on the log1p score term')
 parser.add_argument('--score-reward-cap', default=float(os.getenv('SCORE_REWARD_CAP')) if os.getenv('SCORE_REWARD_CAP') else None, type=float, help='Optional per-frame cap on the score term')
+parser.add_argument('--bomb-penalty', default=float(os.getenv('BOMB_PENALTY', '1.0')), type=float, help='Penalty per bomb used (every hit refills the stock to 3)')
 parser.add_argument('--fatal-hit-penalty', default=float(os.getenv('FATAL_HIT_PENALTY', '5.0')), type=float, help='Penalty for the hit that ends an episode (envs with lives)')
 parser.add_argument('--danger-weighted-score', action='store_true', default=os.getenv('DANGER_WEIGHTED_SCORE', '0').lower() in ('1', 'true', 'yes'), help='Scale the score term by (1 - min(danger, 1)) so pickups under fire pay less')
 parser.add_argument('--mortal-envs', default=int(os.getenv('MORTAL_ENVS', '0')), type=int, help='Shorthand for --lives-envs "N:1": the first N training envs are mortal')
@@ -114,6 +116,7 @@ def main():
         score_reward_scale=args.score_reward_scale,
         score_reward_cap=args.score_reward_cap,
         danger_weighted_score=args.danger_weighted_score,
+        bomb_penalty=args.bomb_penalty,
     )
     lives = 1 if args.mortal else args.lives
     lives_envs = args.lives_envs
@@ -159,6 +162,30 @@ def main():
             lives=lives,
             action_repeat=args.action_repeat,
             game_res_path=game_res_path,
+            **reward_kwargs,
+        )
+    elif args.pretrain_only:
+        if not args.pretrain_demos:
+            print("--pretrain-demos is required for --pretrain-only")
+            exit(1)
+        pretrain_only(
+            save_base_path=output_dir,
+            pretrain_demos=args.pretrain_demos,
+            device=device,
+            frame_stack_size=frame_stack,
+            load_from_checkpoint=load_model,
+            game_res_path=game_res_path,
+            action_repeat=args.action_repeat,
+            gamma=args.gamma,
+            pretrain_epochs=args.pretrain_epochs,
+            pretrain_batch_size=args.pretrain_batch_size,
+            pretrain_learning_rate=args.pretrain_learning_rate,
+            pretrain_skip_value=args.pretrain_skip_value,
+            entity_hidden=args.entity_hidden,
+            entity_out=args.entity_out,
+            trunk_width=args.trunk_width,
+            lstm_size=args.lstm_size,
+            **reward_kwargs,
         )
     elif is_train:
         train(

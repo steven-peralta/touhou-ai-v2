@@ -36,4 +36,18 @@ def eval_model(
         device=device
     )
 
-    evaluate_policy(model, eval_env, n_eval_episodes=n_eval_episodes)
+    def stop_on_quit(locals_, globals_):
+        # ESC or closing the game window ends the session
+        if locals_['info'].get('quit'):
+            raise KeyboardInterrupt
+
+    print("Watching the model play: ESC or closing the game window stops")
+    try:
+        rewards, lengths = evaluate_policy(model, eval_env, n_eval_episodes=n_eval_episodes,
+                                           return_episode_rewards=True, callback=stop_on_quit)
+        for episode, (reward, length) in enumerate(zip(rewards, lengths), 1):
+            print(f"episode {episode}: return {reward:.2f}, {length} steps ({length * action_repeat / 60:.0f}s of play)")
+    except KeyboardInterrupt:
+        print("Stopped")
+    finally:
+        eval_env.close()

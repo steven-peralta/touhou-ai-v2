@@ -77,7 +77,7 @@ class EpisodeCollector:
 
 # Columns of the per-stage summary, in print order.
 REPORT_COLUMNS = (
-    ['episodes', 'frames', 'hits', 'items', 'score']
+    ['episodes', 'frames', 'hits', 'bombs', 'items', 'score']
     + [f'reward_{term}' for term in REWARD_TERMS]
     + ['total', 'score_burst_1s_max', 'score_near_hit', 'score_near_hit_max', 'score_step_p99', 'score_step_max']
 )
@@ -100,7 +100,7 @@ def format_table(rows):
     def fmt(col, value):
         if col in ('stage', 'episodes'):
             return str(int(value))
-        if col in ('frames', 'score', 'items', 'hits'):
+        if col in ('frames', 'score', 'items', 'hits', 'bombs'):
             return f'{value:,.1f}'
         return f'{value:+.2f}'
 
