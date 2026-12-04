@@ -1,91 +1,129 @@
+"""Gymnasium env for EoSD on the engine in lib/th06 (see th06_engine.py).
+
+One episode is one stage, started like the game's stage practice (Lunatic, Reimu A). The engine keeps
+its state in globals, so there is one engine per process: every TouhouGym in a process shares it, and
+only the env that reset last may step.
+"""
 import math
-import sys
-import logging
-import gc
-from os.path import pathsep, abspath
+import random
+import time
 
 import gymnasium
 from gymnasium import spaces
 import numpy as np
-import random
 
-from pytouhou.game import NextStage, GameOver
-from pytouhou.ui.gamerunner import GameRunner
-from pytouhou.utils.random import Random
-from pytouhou.games.eosd.game import Game, Common
-from pytouhou.games.eosd.interface import Interface
-from pytouhou.game.music import MusicPlayer
-from pytouhou.lib.sdl import show_simple_message_box
-from pytouhou.resource.loader import Loader
-from pytouhou.ui.opengl import backend
-from pytouhou.ui.window import Window
+import th06_engine
+from th06_engine import Engine, IN_GAME, PLAYER_DEAD
+from gym_utils import closest_entity, bullet_intersects_hitbox, GAME_WIDTH, GAME_HEIGHT
 
-from gym_utils import entity_array, closest_entity, bullet_intersects_hitbox, GAME_WIDTH, GAME_HEIGHT
-
-UP = 16
-DOWN = 32
-LEFT = 64
-RIGHT = 128
-SHOOT = 1
-BOMB = 2
-FOCUS = 4
+UP = th06_engine.KEY_UP
+DOWN = th06_engine.KEY_DOWN
+LEFT = th06_engine.KEY_LEFT
+RIGHT = th06_engine.KEY_RIGHT
+SHOOT = th06_engine.KEY_SHOOT
+BOMB = th06_engine.KEY_BOMB
+FOCUS = th06_engine.KEY_FOCUS
+SKIP = th06_engine.KEY_SKIP
+MENU = th06_engine.KEY_MENU
 
 DIRECTIONS = [0, UP, DOWN, LEFT, RIGHT, UP | LEFT, UP | RIGHT, DOWN | LEFT, DOWN | RIGHT]
 
-MAX_BULLETS = 640
-MAX_LASERS = 128
-MAX_ENEMIES = 64
-MAX_ITEMS = 20
+DIFFICULTY = 3  # Lunatic
+SHOTTYPE = 0    # Reimu A
+START_BOMBS = 3
 
-PLAYER_FEATURES = 5   # hitbox extents (4) + remaining lives fraction
-BULLET_FEATURES = 10  # present, rel xy, near xy, velocity, hitbox, launching flag
+MAX_BULLETS = 640
+MAX_LASERS = 64   # the engine's laser table
+MAX_ENEMIES = 64  # the nearest ones, when the engine has more
+MAX_ITEMS = 64    # likewise
+
+# hitbox extents (4), remaining lives fraction, bomb stock, invulnerability left, power, deathbomb window left
+PLAYER_FEATURES = 9
+# present, rel xy, near xy, velocity, hitbox, launching flag, then what the bullet's script will do:
+# acceleration (2), has a scheduled direction change, time until it, velocity after it (2), bounces off walls
+BULLET_FEATURES = 17
 LASER_FEATURES = 11   # present, rel xy, near xy, direction, half width, started, starting, start progress
 ENEMY_FEATURES = 5    # present, rel xy, hitbox half sizes
 ITEM_FEATURES = 4     # present, rel xy, type
+BOSS_FEATURES = 6     # present, rel xy, health bar, spell card active, time left in the phase
 
 VELOCITY_SCALE = 8.0
+ACCEL_SCALE = 0.5            # px/frame^2; the launch burst (5/16) is the strongest in the game's scripts
+DIR_CHANGE_FRAMES = 120.0    # a scheduled direction change further away than this reads as 1.0
+BOSS_TIME_FRAMES = 3600.0    # likewise for a boss phase timer
+MAX_POWER = 128.0
+DEATHBOMB_FRAMES = 8.0       # the window is 8 frames on the first life of a stage and 6 after a death
 NEAR_SCALE = 48.0
 HITBOX_SCALE = 32.0
 
 SCORE_REWARD_SCALE = 0.1
 HIT_PENALTY = 2.0          # per hit that leaves lives to spare (invincible envs: every hit)
 FATAL_HIT_PENALTY = 5.0    # for the hit that ends the episode in envs with finite lives
-INVINCIBLE_LIVES = 9999
+BOMB_PENALTY = 1.0         # per bomb used (every hit refills the stock to 3, so bombs are otherwise free)
+MAX_BOMBS = 8              # the engine caps the stock at 8
+INVULNERABLE_FRAMES = 360  # longest invulnerability (ReimuA/MarisaB bombs; respawns grant 240)
+INVINCIBLE_LIVES = 8       # engine lives pinned in invincible envs (the engine's own cap, so the HUD can draw it)
+# Frames after a bomb ends during which score still pays nothing: its last star items fly in at
+# 8 px/frame from anywhere on the 384x448 field.
+BOMB_SCORE_GRACE_FRAMES = 75
 DANGER_PENALTY_SCALE = 0.1
 DANGER_PENALTY_CAP = 5.0
-STILL_PENALTY = 0.05
-STILL_FRAMES = 60
-EDGE_PENALTY = 0.02
-EDGE_MARGIN = 32.0
 
 # Reward terms, each summed per episode and reported in the step info dict as reward_<term>.
-REWARD_TERMS = ('score', 'hits', 'danger', 'still', 'edge')
+REWARD_TERMS = ('score', 'hits', 'bomb', 'danger')
 
-BULLET_LAUNCHING = 0
-BULLET_CANCELLED = 2
 LASER_STARTING = 0
 LASER_STARTED = 1
 
-game_data_locations = (pathsep.join(('CM.DAT', 'th06*_CM.DAT', '*CM.DAT', '*cm.dat')),
-                       pathsep.join(('ST.DAT', 'th6*ST.DAT', '*ST.DAT', '*st.dat')),
-                       pathsep.join(('IN.DAT', 'th6*IN.DAT', '*IN.DAT', '*in.dat')),
-                       pathsep.join(('MD.DAT', 'th6*MD.DAT', '*MD.DAT', '*md.dat')),
-                       pathsep.join(('102h.exe', '102*.exe', '東方紅魔郷.exe', '*.exe')))
+# Frame limits for the parts of a stage the env plays through on its own.
+PRESPAWN_MAX_FRAMES = 2000   # the empty stretch before the first enemy
+DIALOGUE_MAX_FRAMES = 3600   # one dialogue or stage-result script, with skip held
 
-class CustomWindow(Window):
-    def __init__(self, backend, disable_render, width, height, fps_limit, frameskip, unlock_fps):
-        super().__init__(backend=backend, disable_render=disable_render, width=width, height=height, fps_limit=fps_limit, frameskip=frameskip, no_delay=unlock_fps)
-        self.keystate = 0
+_engine = None
+_engine_owner = None
 
-    def set_keystate(self, keystate):
-        self.keystate = keystate
 
-    def get_keystate(self):
-        return self.keystate
+def _get_engine(game_path, render):
+    global _engine
+    if _engine is None:
+        _engine = Engine(game_path, render=render)
+        if _engine.data_version != 0x102:
+            print(f'warning: the game data in {game_path} is version {_engine.data_version:#x}, not 1.02h (0x102); '
+                  'stages will differ from the original game. Apply the official 1.02h patch.')
+    elif _engine.render != render:
+        raise RuntimeError('the engine in this process was already started '
+                           + ('with' if _engine.render else 'without') + ' a window; use one process per env')
+    return _engine
 
-    def get_human_keystate(self):
-        return super().get_keystate()
 
+def keys_to_action(keystate):
+    """The action for a set of held keys. Opposite directions resolve as in the game: up beats down, right beats left."""
+    direction = 0
+    if keystate & UP:
+        direction |= UP
+    elif keystate & DOWN:
+        direction |= DOWN
+    if keystate & RIGHT:
+        direction |= RIGHT
+    elif keystate & LEFT:
+        direction |= LEFT
+    return np.array([DIRECTIONS.index(direction), int(bool(keystate & SHOOT)), int(bool(keystate & FOCUS)),
+                     int(bool(keystate & BOMB))], dtype=np.int64)
+
+
+def _nearest(rows, max_entities):
+    """rows (present, dx, dy, ...) cut down to the max_entities closest to the player."""
+    if len(rows) <= max_entities:
+        return rows
+    return rows[np.argsort(rows[:, 1] ** 2 + rows[:, 2] ** 2, kind='stable')[:max_entities]]
+
+
+def _entity_rows(rows, max_entities, n_features):
+    arr = np.zeros((max_entities, n_features), dtype=np.float32)
+    n = min(len(rows), max_entities)
+    if n:
+        np.clip(rows[:n], -1, 1, out=arr[:n])
+    return arr
 
 
 class TouhouGym(gymnasium.Env):
@@ -106,25 +144,20 @@ class TouhouGym(gymnasium.Env):
             score_reward_scale=SCORE_REWARD_SCALE,
             score_reward_cap=None,
             danger_weighted_score=False,
+            bomb_penalty=BOMB_PENALTY,
     ):
         """
         lives: hits the episode survives before it ends. 0 = invincible (the episode never ends on a
         hit), 1 = mortal (the first hit ends it), N = the N-th hit ends it. Each hit that leaves
         lives to spare costs hit_penalty; the hit that ends the episode costs fatal_hit_penalty.
+
+        disable_render: run without a window. With a window, fps_limit paces the game unless unlock_fps.
         """
-        self.gl_options = {
-            'flavor': 'compatibility',
-            'version': 2.1,
-            'double-buffer': None,
-            'frontend': 'glfw',
-            'backend': 'opengl'
-        }
         self.disable_render = disable_render
         self.lives = int(lives)
         self.render_mode = 'rgb_array'
-        self.resource_path = abspath(game_path)
-        self.fps_limit = fps_limit
-        self.unlock_fps = unlock_fps
+        self.frame_time = 1.0 / fps_limit if fps_limit and fps_limit > 0 and not unlock_fps else 0.0
+        self.next_frame_time = 0.0
 
         self.action_repeat = action_repeat
         self.hit_penalty = hit_penalty
@@ -132,6 +165,7 @@ class TouhouGym(gymnasium.Env):
         self.score_reward_scale = score_reward_scale
         self.score_reward_cap = score_reward_cap
         self.danger_weighted_score = danger_weighted_score
+        self.bomb_penalty = bomb_penalty
         self.expected_lives = self._initial_lives()
 
         def box(*shape):
@@ -139,8 +173,7 @@ class TouhouGym(gymnasium.Env):
 
         self.observation_space = spaces.Dict({
             'game_player': box(PLAYER_FEATURES),
-            'game_stage': spaces.Box(low=0, high=1, shape=(1,), dtype=np.float32),
-            'game_boss': box(3),
+            'game_boss': box(BOSS_FEATURES),
             'game_closest_bullet': box(BULLET_FEATURES),
             'game_closest_item': box(ITEM_FEATURES),
             'game_closest_enemy': box(ENEMY_FEATURES),
@@ -150,22 +183,9 @@ class TouhouGym(gymnasium.Env):
             'pife_game_items': box(MAX_ITEMS, ITEM_FEATURES),
         })
 
-        # [direction(9: neutral/up/down/left/right/diagonals), shoot(2), focus(2)]
-        self.action_space = spaces.MultiDiscrete([len(DIRECTIONS), 2, 2])
-        self.current_score = 0
-        self.last_graze = 0
-        self.still_frames = 0
-        self.episode_hits = 0
-        self.episode_frames = 0
-        self.episode_items = 0
-        self.last_items = 0
-        self.episode_reward = self._zero_terms()
-        self.step_reward = self._zero_terms()
-        self.last_px = 0.0
-        self.last_py = 0.0
+        # [direction(9: neutral/up/down/left/right/diagonals), shoot(2), focus(2), bomb(2)]
+        self.action_space = spaces.MultiDiscrete([len(DIRECTIONS), 2, 2, 2])
 
-        self.characters = [0]
-        self.continues = 0
         self.random_stage = random_stage
         self.stages = stages
         if stages:
@@ -174,114 +194,79 @@ class TouhouGym(gymnasium.Env):
             self.stage_num = random.randint(1, 6)
         else:
             self.stage_num = stage_num
-        self.rank = 3
-        self.difficulty = 16
 
-        self.resource_loader = None
-        self.game = None
-        self.prng = None
-        self.runner = None
-        self.interface = None
-        self.common = None
-        self.renderer = None
-        self.window = None
-
-        self.starting_lives = 0
         self.quit_requested = False
+        # False while something else owns the game's lives (replay playback, see replay_demos.py)
+        self.control_lives = True
+        self.engine = _get_engine(game_path, render=not disable_render)
+        self._reset_counters(None)
 
-        self._start()
+    # --- engine driving ---
 
-    def render(self):
-        if self.disable_render:
-            return None
-        framebuffer = self.renderer.get_framebuffer(Interface.width, Interface.height, greyscale=False)
-        img = np.frombuffer(framebuffer, dtype=np.uint8).reshape((Interface.height, Interface.width, 4))
-        if self.renderer.get_framebuffer_top_down():
-            return img
-        return np.flipud(img)
+    def _reset_counters(self, state):
+        self.current_score = state.score if state else 0
+        self.last_graze = state.graze if state else 0
+        self.last_items = state.items_collected if state else 0
+        self.last_bombs_used = state.bombs_used if state else 0
+        self.last_miss = state.misses if state else 0
+        self.episode_hits = 0
+        self.episode_bombs = 0
+        self.bomb_score_grace = 0
+        self.episode_frames = 0
+        self.episode_items = 0
+        self.episode_reward = self._zero_terms()
+        self.step_reward = self._zero_terms()
 
-    def _start(self):
-        self.resource_loader = Loader(self.resource_path)
-
-        try:
-            self.resource_loader.scan_archives(game_data_locations)
-        except IOError:
-            show_simple_message_box(u'Some data files were not found, did you forget the -p option?')
-            sys.exit(1)
-
+    def _run_frame(self, keys, pace=True):
+        """Advance one game frame. Returns True while the stage is still running."""
+        if _engine_owner is not self:
+            raise RuntimeError('another TouhouGym in this process has reset the engine; use one process per env')
         if not self.disable_render:
-            try:
-                backend.init(self.gl_options)
-            except AssertionError as e:
-                logging.error(f'Backend failed to initialize: {e}')
-                sys.exit(1)
+            # keep the window responsive; ESC or closing it asks whoever drives the env to stop
+            if self.engine.read_input() & (th06_engine.INPUT_QUIT | MENU):
+                self.quit_requested = True
+            if pace and self.frame_time:
+                now = time.perf_counter()
+                if now < self.next_frame_time:
+                    time.sleep(self.next_frame_time - now)
+                self.next_frame_time = max(self.next_frame_time, now - self.frame_time) + self.frame_time
+        return self.engine.step(keys) == IN_GAME
 
-            self.window = CustomWindow(backend, False, Interface.width, Interface.height, fps_limit=self.fps_limit, frameskip=0, unlock_fps=self.unlock_fps)
-            self.renderer = backend.GameRenderer(self.resource_loader, self.window)
-            self.common = Common(self.resource_loader, self.characters, self.continues)
-            self.interface = Interface(self.resource_loader, self.common.players[0])
-            self.common.interface = self.interface
-            self.runner = GameRunner(self.window, self.renderer, self.common, self.resource_loader)
-            self.window.set_runner(self.runner)
+    def _skip_dialogue(self):
+        """Play through a dialogue or stage-result script with skip held. Returns False if the stage ended."""
+        for _ in range(DIALOGUE_MAX_FRAMES):
+            if not self.engine.state().msg_active:
+                break
+            if not self._run_frame(SKIP, pace=False):
+                return False
+        return True
 
-    def _reset(self, seed=-1):
-        if self.game is not None:
-            self.game.cleanup()
-
-        self.characters = [0]
-        self.continues = 0
+    def _reset(self, seed=None):
+        global _engine_owner
+        _engine_owner = self
         if self.stages:
             self.stage_num = random.choice(self.stages)
         elif self.random_stage:
             self.stage_num = random.randint(1, 6)
 
-        self.rank = 3
-        self.difficulty = 16
-
-        self.common = Common(self.resource_loader, self.characters, self.continues)
-        self.interface = Interface(self.resource_loader, self.common.players[0])
-        self.common.interface = self.interface
-
-        self.prng = Random(seed=seed if seed is not None else -1)
-        self.game = Game(
-            resource_loader=self.resource_loader,
-            stage=self.stage_num,
-            rank=self.rank,
-            difficulty=self.difficulty,
-            common=self.common,
-            prng=self.prng
-        )
-
-        null_player = MusicPlayer()
-        self.game.music = null_player
-        self.game.sfx_player = null_player
-
-        if not self.disable_render:
-            self.renderer = backend.GameRenderer(self.resource_loader, self.window)
-            self.renderer.set_full_redraw(True)
-            self.runner = GameRunner(self.window, self.renderer, self.common, self.resource_loader)
-            self.window.set_runner(self.runner)
-            self.runner.load_game(self.game, self.game.background, self.game.std.bgms, None, None)
-
-        # The engine ends the game when lives drops below 0, so a budget of N hits is N - 1 engine lives.
+        # A budget of N hits is N - 1 spare lives. The engine shows them on the HUD and takes one at
+        # each respawn; the env ends the episode on the hit that finds none left (see _frame_reward).
         self.expected_lives = self._initial_lives()
-        self.game.players[0].lives = self.expected_lives
+        if seed is None:
+            seed = int(self.np_random.integers(0, 1 << 16))
+        self.engine.start_game(self.stage_num, DIFFICULTY, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
+                               seed=seed)
 
-        # Fast-forward past the empty pre-spawn phase
-        while len(self.game.enemies) == 0 and len(self.game.bullets) == 0:
-            self.game.run_iter([0])
+        # Fast-forward past the empty stretch before the first enemy
+        for _ in range(PRESPAWN_MAX_FRAMES):
+            if not self._run_frame(0, pace=False):
+                raise RuntimeError(f'stage {self.stage_num} ended before it started; check the game data in the '
+                                   'game directory (log.txt there has the engine\'s error)')
+            if len(self.engine.enemies()) or len(self.engine.bullets()):
+                break
 
-        self.current_score = self.game.players[0].score
-        self.last_graze = self.game.players[0].graze
-        self.still_frames = 0
-        self.episode_hits = 0
-        self.episode_frames = 0
-        self.episode_items = 0
-        self.last_items = self.game.players[0].rewards
-        self.episode_reward = self._zero_terms()
-        self.step_reward = self._zero_terms()
-        self.last_px = self.game.players[0].x
-        self.last_py = self.game.players[0].y
+        self._reset_counters(self.engine.state())
+        self.next_frame_time = time.perf_counter()
 
     @staticmethod
     def _zero_terms():
@@ -296,63 +281,68 @@ class TouhouGym(gymnasium.Env):
             return 1.0
         return max(self.expected_lives + 1, 0) / self.lives
 
-    def _live_bullets(self):
-        return [b for b in self.game.bullets if b.state != BULLET_CANCELLED][:MAX_BULLETS]
+    # --- observation ---
 
     def _get_obs(self):
-        player = self.game.players[0]
-        px, py = player.x, player.y
-        h = player.sht.hitbox
+        state = self.engine.state()
+        px, py, h = state.player_x, state.player_y, state.player_hitbox
         player_np = np.array(
             [(px + h) / GAME_WIDTH, (px - h) / GAME_WIDTH,
              (py + h) / GAME_HEIGHT, (py - h) / GAME_HEIGHT,
-             self._lives_fraction()],
+             self._lives_fraction(),
+             state.bombs / MAX_BOMBS,
+             min(state.invulnerable_frames / INVULNERABLE_FRAMES, 1.0),
+             min(state.power / MAX_POWER, 1.0),
+             # just hit: a bomb in the next few frames cancels the death
+             min(state.respawn_timer / DEATHBOMB_FRAMES, 1.0) if state.player_state == PLAYER_DEAD else 0.0],
             dtype=np.float32)
 
-        def rel(x, y):
-            return (x - px) / GAME_WIDTH, (y - py) / GAME_HEIGHT
+        def rel_near(x, y):
+            dx, dy = x - px, y - py
+            return dx / GAME_WIDTH, dy / GAME_HEIGHT, dx / NEAR_SCALE, dy / NEAR_SCALE
 
-        def near(x, y):
-            return (x - px) / NEAR_SCALE, (y - py) / NEAR_SCALE
+        ones = lambda rows: np.ones(len(rows), dtype=np.float32)
 
-        def bullet_row(b):
-            hw, hh = b.get_hitbox()
-            return (1.0, *rel(b.x, b.y), *near(b.x, b.y), b.dx / VELOCITY_SCALE, b.dy / VELOCITY_SCALE,
-                    hw / HITBOX_SCALE, hh / HITBOX_SCALE, float(b.state == BULLET_LAUNCHING))
+        # bullets: x, y, vx, vy, half width, half height, spawning, ax, ay, frames to the next direction
+        # change (-1 = none), vx and vy after it, bounces
+        b = self.engine.bullets()
+        turns = b[:, 9] >= 0
+        bullets_np = _entity_rows(np.column_stack((
+            ones(b), *rel_near(b[:, 0], b[:, 1]), b[:, 2] / VELOCITY_SCALE, b[:, 3] / VELOCITY_SCALE,
+            b[:, 4] / HITBOX_SCALE, b[:, 5] / HITBOX_SCALE, b[:, 6],
+            b[:, 7] / ACCEL_SCALE, b[:, 8] / ACCEL_SCALE, turns, np.where(turns, b[:, 9] / DIR_CHANGE_FRAMES, 0.0),
+            b[:, 10] / VELOCITY_SCALE, b[:, 11] / VELOCITY_SCALE, b[:, 12])), MAX_BULLETS, BULLET_FEATURES)
 
-        def laser_row(laser):
-            x0, y0, x1, y1, half_width, state = laser.get_segment()
-            sx, sy = x1 - x0, y1 - y0
-            length_sq = sx * sx + sy * sy
-            t = 0.0 if length_sq == 0 else min(1.0, max(0.0, ((px - x0) * sx + (py - y0) * sy) / length_sq))
-            nx, ny = x0 + t * sx, y0 + t * sy
-            if state == LASER_STARTING and laser.start_duration > 0:
-                start_progress = min(laser.frame / laser.start_duration, 1.0)
-            else:
-                start_progress = 1.0
-            return (1.0, *rel(nx, ny), *near(nx, ny), math.cos(laser.angle), math.sin(laser.angle),
-                    half_width / HITBOX_SCALE, float(state == LASER_STARTED), float(state == LASER_STARTING),
-                    start_progress)
+        # lasers: origin x, origin y, angle, start offset, end offset, half width, state, start progress.
+        # The row describes the point of the beam closest to the player.
+        l = self.engine.lasers()
+        cos, sin = np.cos(l[:, 2]), np.sin(l[:, 2])
+        along = np.clip((px - l[:, 0]) * cos + (py - l[:, 1]) * sin, l[:, 3], np.maximum(l[:, 3], l[:, 4]))
+        lasers_np = _entity_rows(np.column_stack((
+            ones(l), *rel_near(l[:, 0] + along * cos, l[:, 1] + along * sin), cos, sin, l[:, 5] / HITBOX_SCALE,
+            l[:, 6] == LASER_STARTED, l[:, 6] == LASER_STARTING, l[:, 7])), MAX_LASERS, LASER_FEATURES)
 
-        bullets_np = entity_array(self._live_bullets(), MAX_BULLETS, BULLET_FEATURES, bullet_row)
-        lasers_np = entity_array(self.game.lasers, MAX_LASERS, LASER_FEATURES, laser_row)
-        def enemy_row(e):
-            hw, hh = e.get_hitbox()
-            return (1.0, *rel(e.x, e.y), hw / HITBOX_SCALE, hh / HITBOX_SCALE)
+        # enemies: x, y, half width, half height, is boss, life
+        e = self.engine.enemies()
+        enemies_np = _entity_rows(_nearest(np.column_stack((
+            ones(e), *rel_near(e[:, 0], e[:, 1])[:2], e[:, 2] / HITBOX_SCALE, e[:, 3] / HITBOX_SCALE)),
+            MAX_ENEMIES), MAX_ENEMIES, ENEMY_FEATURES)
 
-        enemies_np = entity_array(self.game.enemies, MAX_ENEMIES, ENEMY_FEATURES, enemy_row)
-        items_np = entity_array(self.game.items, MAX_ITEMS, ITEM_FEATURES,
-                                lambda i: (1.0, *rel(i.x, i.y), i._type / 6.0))
+        # items: x, y, type
+        i = self.engine.items()
+        items_np = _entity_rows(_nearest(np.column_stack((
+            ones(i), *rel_near(i[:, 0], i[:, 1])[:2], i[:, 2] / 6.0)), MAX_ITEMS), MAX_ITEMS, ITEM_FEATURES)
 
-        boss = self.game.boss
-        boss_np = np.array((1.0, *rel(boss.x, boss.y)) if boss else (0.0, 0.0, 0.0), dtype=np.float32)
-        boss_np = np.clip(boss_np, -1, 1)
-
-        stage_np = np.array([self.stage_num / 6.0], dtype=np.float32)
+        if state.boss_present:
+            time_left = state.boss_time_left / BOSS_TIME_FRAMES if state.boss_time_left >= 0 else 1.0
+            boss_np = np.clip(np.array(
+                (1.0, *rel_near(state.boss_x, state.boss_y)[:2], state.boss_life, state.spellcard_active, time_left),
+                dtype=np.float32), -1, 1)
+        else:
+            boss_np = np.zeros(BOSS_FEATURES, dtype=np.float32)
 
         return {
             'game_player': player_np,
-            'game_stage': stage_np,
             'game_boss': boss_np,
             'game_closest_bullet': closest_entity(bullets_np),
             'game_closest_item': closest_entity(items_np),
@@ -363,49 +353,18 @@ class TouhouGym(gymnasium.Env):
             'pife_game_items': items_np
         }
 
+    def render(self):
+        """The last drawn frame as (480, 640, 4) RGBA, or None without a window."""
+        if self.disable_render:
+            return None
+        return self.engine.frame()
+
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
-
         self._reset(seed)
+        return self._get_obs(), {}
 
-        observation = self._get_obs()
-
-        return observation, {}
-
-    def _get_raw_bullet_array(self):
-        bullets = self._live_bullets()
-        bullet_array = np.full((MAX_BULLETS, 4), -1, dtype=np.float32)
-        if bullets:
-            bullet_array[:len(bullets)] = [(b.x, b.y, b.dx, b.dy) for b in bullets]
-        return bullet_array
-
-    def _script_finished(self):
-        return all(runner.instruction_pointer >= len(runner._main) for runner in self.game.ecl_runners)
-
-    def _resume_stalled_boss(self):
-        boss = self.game.boss
-        if boss is None or boss.damageable or boss.life != 1 or boss.timeout != -1:
-            return
-        if boss.boss_callback and self._script_finished():
-            self.game.msg_wait = False
-            boss.boss_callback.fire()
-
-    def _stage_cleared(self):
-        return self._script_finished() and not self.game.boss and not self.game.enemies
-
-    def _run_frame(self, keystate):
-        try:
-            if self.disable_render:
-                self.game.run_iter([keystate])
-            else:
-                self.window.set_keystate(keystate)
-                if not self.window.run_frame():
-                    self.quit_requested = True
-        except NextStage:
-            return True, True
-        except GameOver:
-            return True, False
-        return False, False
+    # --- reward ---
 
     def _frame_reward(self):
         """Compute this frame's reward and return (reward, terminated).
@@ -414,30 +373,43 @@ class TouhouGym(gymnasium.Env):
         self.episode_reward (reset every episode), keyed by REWARD_TERMS.
         """
         terminated = False
-        player = self.game.players[0]
+        state = self.engine.state()
         terms = self._zero_terms()
 
-        # Detect hit via lives dropping; extends and 1ups never add to the budget
-        was_hit = player.lives < self.expected_lives
-        fatal = was_hit and player.lives < 0
-        if self.lives <= 0:
-            player.lives = self.expected_lives
+        # A hit counts once the death is committed, i.e. when the deathbomb window passed without a
+        # bomb. The env tracks the budget in expected_lives (spare lives; -1 after the fatal hit, so
+        # the lives fraction reads 0).
+        was_hit = state.misses > self.last_miss
+        self.last_miss = state.misses
+        fatal = was_hit and self.lives > 0 and self.expected_lives <= 0
+        if was_hit and self.lives > 0:
+            self.expected_lives -= 1
+        if not self.control_lives:
+            pass
+        elif self.lives <= 0:
+            self.engine.set_lives(INVINCIBLE_LIVES)
         else:
-            self.expected_lives = player.lives = min(player.lives, self.expected_lives)
+            # Extends and 1ups never add to the budget. The engine takes the life at the respawn,
+            # 30 frames after the hit, so until then it holds one more than the env's count. The
+            # episode ends on the fatal hit, before the engine would find no life to respawn with.
+            pending = 1 if state.player_state == PLAYER_DEAD and not fatal else 0
+            self.engine.set_lives(min(state.lives, max(self.expected_lives, 0) + pending))
 
         # Normalized score delta as base reward, with graze contribution removed
-        score_delta = player.score - self.current_score
-        graze_delta = player.graze - self.last_graze
-        self.current_score = player.score
-        self.last_graze = player.graze
+        score_delta = state.score - self.current_score
+        graze_delta = state.graze - self.last_graze
+        self.current_score = state.score
+        self.last_graze = state.graze
 
         # Gradient bullet danger
-        valid_hits, dists = bullet_intersects_hitbox(player.x, player.y, player.sht.hitbox, self._get_raw_bullet_array())
+        px, py = state.player_x, state.player_y
+        bullets = self.engine.bullets()
         danger_score = 0.0
-        if np.any(valid_hits):
-            threatening_dists = dists[valid_hits]
-            danger_score = float(np.sum(1.0 / (threatening_dists + 1.0)))
-            terms['danger'] = -DANGER_PENALTY_SCALE * min(danger_score, DANGER_PENALTY_CAP)
+        if len(bullets):
+            valid_hits, dists = bullet_intersects_hitbox(px, py, state.player_hitbox, bullets)
+            if np.any(valid_hits):
+                danger_score = float(np.sum(1.0 / (dists[valid_hits] + 1.0)))
+                terms['danger'] = -DANGER_PENALTY_SCALE * min(danger_score, DANGER_PENALTY_CAP)
 
         real_score_delta = score_delta - (graze_delta * 500)
         score_term = self.score_reward_scale * math.log1p(max(real_score_delta, 0) / 1000.0)
@@ -446,13 +418,19 @@ class TouhouGym(gymnasium.Env):
         if self.danger_weighted_score:
             # pay less for pickups made under fire
             score_term *= 1.0 - min(danger_score, 1.0)
+        # A bomb's star items and kills would otherwise pay back its penalty; the last stars
+        # arrive after the bomb has ended.
+        if state.bomb_active:
+            self.bomb_score_grace = BOMB_SCORE_GRACE_FRAMES
+        elif self.bomb_score_grace > 0:
+            self.bomb_score_grace -= 1
+        if state.bomb_active or self.bomb_score_grace > 0:
+            score_term = 0.0
         terms['score'] = score_term
 
-        # Score-yielding item pickups (the engine counts them while the player is alive)
-        self.episode_items += player.rewards - self.last_items
-        self.last_items = player.rewards
-
-        px, py = player.x, player.y
+        # Item pickups
+        self.episode_items += state.items_collected - self.last_items
+        self.last_items = state.items_collected
 
         # Hit handling: the hit that uses up the last life ends the episode
         if was_hit:
@@ -463,27 +441,12 @@ class TouhouGym(gymnasium.Env):
             else:
                 terms['hits'] = -self.hit_penalty
 
-        # Stillness penalty: penalize staying in the same position for >60 frames
-        moved = abs(px - self.last_px) > 1.0 or abs(py - self.last_py) > 1.0
-        if moved:
-            self.still_frames = 0
-        else:
-            self.still_frames += 1
-        if self.still_frames > STILL_FRAMES:
-            terms['still'] = -STILL_PENALTY
-
-        # Edge penalty: penalize top, left, and right edges (bottom is okay)
-        edge = 0.0
-        if py < EDGE_MARGIN:  # too close to top
-            edge -= EDGE_PENALTY
-        if px < EDGE_MARGIN:  # too close to left
-            edge -= EDGE_PENALTY
-        if px > GAME_WIDTH - EDGE_MARGIN:  # too close to right
-            edge -= EDGE_PENALTY
-        terms['edge'] = edge
-
-        self.last_px = px
-        self.last_py = py
+        # Bomb cost: hits refill the stock, so without a price bombing is close to free
+        bombs = state.bombs_used - self.last_bombs_used
+        self.last_bombs_used = state.bombs_used
+        if bombs > 0:
+            self.episode_bombs += bombs
+            terms['bomb'] = -self.bomb_penalty * bombs
 
         reward = 0.0
         for term, value in terms.items():
@@ -495,10 +458,11 @@ class TouhouGym(gymnasium.Env):
         return reward, terminated
 
     def step(self, action):
-        direction, shoot, focus = action
+        direction, shoot, focus, bomb = action
         keystate = DIRECTIONS[direction]
         if shoot: keystate |= SHOOT
         if focus: keystate |= FOCUS
+        if bomb: keystate |= BOMB
 
         reward = 0.0
         terminated = False
@@ -506,42 +470,29 @@ class TouhouGym(gymnasium.Env):
         self.step_reward = self._zero_terms()
 
         for _ in range(self.action_repeat):
-            try:
-                terminated, cleared = self._run_frame(keystate)
-            except AttributeError:
-                # Engine can crash on boss_callback when boss is None during transitions
-                terminated = True
-
-            # Skip cutscenes/dialogue by fast-forwarding with shoot pressed
-            while self.game.msg_wait and not terminated:
-                try:
-                    terminated, cleared = self._run_frame(SHOOT)
-                except AttributeError:
-                    # Engine can crash accessing boss_callback during dialogue transitions
-                    break
-
-            if not terminated:
-                self._resume_stalled_boss()
-
-            if not terminated and self._stage_cleared():
-                terminated = True
-                cleared = True
+            # The stage runs until its end-of-stage script hands control back to the game; dialogue
+            # and the stage results are played through with skip held and are not agent frames.
+            running = self._run_frame(keystate) and self._skip_dialogue()
 
             self.episode_frames += 1
             frame_reward, died = self._frame_reward()
             reward += frame_reward
-            terminated = terminated or died
+            if not running and not died:
+                cleared = True
+            terminated = died or not running
             if terminated or self.quit_requested:
                 break
 
+        score = self.engine.state().score
         info = {
             'quit': self.quit_requested,
             'hits': self.episode_hits,
-            'score': self.game.players[0].score,
+            'bombs': self.episode_bombs,
+            'score': score,
             'cleared': int(cleared),
             'frames': self.episode_frames,
             'items': self.episode_items,
-            'score_per_life': self.game.players[0].score / (self.episode_hits + 1),
+            'score_per_life': score / (self.episode_hits + 1),
             # episode tags for per-stage / per-env-type aggregation
             'stage': self.stage_num,
             'lives': self.lives,
@@ -555,15 +506,11 @@ class TouhouGym(gymnasium.Env):
         return self._get_obs(), reward, terminated, False, info
 
     def human_action(self):
-        keystate = self.window.get_human_keystate()
-        direction = 0
-        if bool(keystate & UP) != bool(keystate & DOWN):
-            direction |= keystate & (UP | DOWN)
-        if bool(keystate & LEFT) != bool(keystate & RIGHT):
-            direction |= keystate & (LEFT | RIGHT)
-        return np.array([DIRECTIONS.index(direction), int(bool(keystate & SHOOT)), int(bool(keystate & FOCUS))], dtype=np.int64)
+        """The action the keyboard is asking for (window only). ESC or closing the window sets quit."""
+        keystate = self.engine.read_input()
+        if keystate & (MENU | th06_engine.INPUT_QUIT):
+            self.quit_requested = True
+        return keys_to_action(keystate)
 
     def close(self):
-        if self.window is not None:
-            self.window.set_runner(None)
-        gc.collect()
+        pass

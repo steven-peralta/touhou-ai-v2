@@ -7,11 +7,11 @@ from touhou_gym import REWARD_TERMS
 # Per-episode values copied from the env info dict at episode end and logged as
 # rollout/ep_<key>_mean and eval/mean_ep_<key>. The reward_<term> keys are the
 # per-episode sums of each reward term, so their sum matches ep_rew_mean.
-EPISODE_METRICS = ('hits', 'score', 'cleared', 'frames', 'items', 'score_per_life') + tuple(f'reward_{term}' for term in REWARD_TERMS)
+EPISODE_METRICS = ('hits', 'bombs', 'score', 'cleared', 'frames', 'items', 'score_per_life') + tuple(f'reward_{term}' for term in REWARD_TERMS)
 # Episode tags used to group the metrics (also copied from info by VecMonitor, never averaged).
 EPISODE_TAGS = ('stage', 'lives')
 # Metrics also logged per stage (rollout/ep_<key>_mean_stage<n>) and per env type (rollout/ep_<key>_mean_<type>).
-GROUP_METRICS = ('hits', 'score', 'cleared', 'frames', 'items', 'score_per_life', 'reward_score', 'reward_hits')
+GROUP_METRICS = ('hits', 'bombs', 'score', 'cleared', 'frames', 'items', 'score_per_life', 'reward_score', 'reward_hits')
 
 
 def env_type_name(lives):

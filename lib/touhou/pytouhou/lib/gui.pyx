@@ -43,3 +43,7 @@ cdef class Window:
 
     cdef void toggle_fullscreen(self) nogil:
         pass
+
+    cdef tuple get_framebuffer_size(self):
+        # Size of the drawable in pixels, or None when it equals the window size.
+        return None

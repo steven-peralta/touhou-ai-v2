@@ -50,10 +50,12 @@ class SHT:
         #self.unknown1 = None
         #self.bombs = 0.
         #self.unknown2 = None
-        self.hitbox = 2.
-        self.graze_hitbox = 21.
+        # Player::Init (EoSD decompilation): hitbox half-extent 1.25; graze reaches 20 px past it.
+        self.hitbox = 1.25
+        self.graze_hitbox = 21.25
         self.autocollection_speed = 8.
-        self.item_hitbox = 19.
+        # Pickup box is ±12 around the player against ±8 items: a 20 px reach in total.
+        self.item_hitbox = 20. - 1.25
         # No percentage_of_cherry_loss_on_die
         self.point_of_collection = 128 #TODO: find the real default.
         self.horizontal_vertical_speed = 0.

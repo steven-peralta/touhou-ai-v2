@@ -12,9 +12,70 @@ from stream import TwitchStream
 import wandb
 from wandb.integration.sb3 import WandbCallback
 
-from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor, VecTransposeImage, VecFrameStack, VecNormalize
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMonitor, VecTransposeImage, VecFrameStack, VecNormalize
 from stable_baselines3.common.callbacks import CheckpointCallback, EvalCallback
 from sb3_contrib import RecurrentPPO as PPO
+
+
+def policy_architecture(entity_hidden, entity_out, trunk_width, lstm_size):
+    return dict(
+        features_extractor_class=CombinedPIFEFeatureExtractor,
+        features_extractor_kwargs=dict(pife_hidden_dim=entity_hidden, pife_out_dim=entity_out),
+        net_arch=dict(pi=[trunk_width, trunk_width], vf=[trunk_width, trunk_width]),
+        lstm_hidden_size=lstm_size,
+    )
+
+
+def pretrain_only(
+        save_base_path,
+        pretrain_demos,
+        device,
+        frame_stack_size=1,
+        load_from_checkpoint=None,
+        game_res_path='./res/game/',
+        action_repeat=2,
+        gamma=None,
+        pretrain_epochs=10,
+        pretrain_batch_size=256,
+        pretrain_learning_rate=3e-4,
+        pretrain_skip_value=False,
+        entity_hidden=256,
+        entity_out=128,
+        trunk_width=256,
+        lstm_size=256,
+        **reward_kwargs,
+):
+    """Behavior-clone the demos into a new (or loaded) model and save it, without PPO or wandb.
+
+    The result is a normal checkpoint: continue from it with --train --load, or look at it with
+    --reward-report or --record-video.
+    """
+    run_name = datetime.now().strftime("pretrain-%Y-%m-%d_%H-%M-%S")
+    # the env only provides the spaces (and the engine check); no game is played here
+    env = DummyVecEnv([lambda: TouhouGym(disable_render=True, game_path=game_res_path, action_repeat=action_repeat,
+                                         **reward_kwargs)])
+    env = VecFrameStack(env, n_stack=frame_stack_size)
+    if load_from_checkpoint:
+        model = PPO.load(load_from_checkpoint, env, device=device)
+    else:
+        optional_kwargs = {} if gamma is None else {'gamma': gamma}
+        model = PPO("MultiInputLstmPolicy", env, device=device, verbose=0,
+                    policy_kwargs=policy_architecture(entity_hidden, entity_out, trunk_width, lstm_size),
+                    **optional_kwargs)
+    metrics = pretrain(
+        model,
+        demo_dir=pretrain_demos,
+        frame_stack_size=frame_stack_size,
+        action_repeat=action_repeat,
+        epochs=pretrain_epochs,
+        batch_size=pretrain_batch_size,
+        learning_rate=pretrain_learning_rate,
+        fit_value=not pretrain_skip_value,
+    )
+    pretrained_path = os.path.join(save_base_path, f'pretrained/{run_name}')
+    model.save(pretrained_path)
+    print(f"Saved pretrained model to {pretrained_path}.zip")
+    return pretrained_path + '.zip', metrics
 
 
 def train(
@@ -57,6 +118,7 @@ def train(
         score_reward_scale=0.1,
         score_reward_cap=None,
         danger_weighted_score=False,
+        bomb_penalty=1.0,
         lives=0,
         lives_envs=None,
         eval_lives=1,
@@ -94,7 +156,8 @@ def train(
     eval_freq = max(eval_freq // n_envs, 1)
 
     reward_kwargs = dict(hit_penalty=hit_penalty, fatal_hit_penalty=fatal_hit_penalty, score_reward_scale=score_reward_scale,
-                         score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score)
+                         score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score,
+                         bomb_penalty=bomb_penalty)
 
     # training envs, each with its own lives budget (0 = invincible, 1 = mortal, N = N-th hit ends the episode)
     env_lives = parse_lives_envs(lives_envs, n_envs, lives)
@@ -134,16 +197,11 @@ def train(
         verbose=2,
     )
 
-    policy_kwargs = dict(
-        features_extractor_class=CombinedPIFEFeatureExtractor,
-        features_extractor_kwargs=dict(pife_hidden_dim=entity_hidden, pife_out_dim=entity_out),
-        net_arch=dict(pi=[trunk_width, trunk_width], vf=[trunk_width, trunk_width]),
-        lstm_hidden_size=lstm_size,
-    )
+    policy_kwargs = policy_architecture(entity_hidden, entity_out, trunk_width, lstm_size)
     run.config.update(dict(entity_hidden=entity_hidden, entity_out=entity_out, trunk_width=trunk_width, lstm_size=lstm_size))
     run.config.update(dict(hit_penalty=hit_penalty, fatal_hit_penalty=fatal_hit_penalty, score_reward_scale=score_reward_scale,
                            score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score,
-                           lives=lives, lives_envs=env_lives, eval_lives=eval_lives,
+                           bomb_penalty=bomb_penalty, lives=lives, lives_envs=env_lives, eval_lives=eval_lives,
                            n_envs=n_envs, train_stages=train_stages, eval_stages=eval_stages_list))
 
     if load_from_checkpoint:

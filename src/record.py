@@ -27,6 +27,7 @@ def record(
         action_repeat=2,
         min_steps=60,
         game_res_path='./res/game/',
+        **reward_kwargs,
 ):
     output_dir = os.path.abspath(output_dir)
     os.makedirs(output_dir, exist_ok=True)
@@ -42,9 +43,10 @@ def record(
         game_path=game_res_path,
         lives=lives,
         action_repeat=action_repeat,
+        **reward_kwargs,
     )
 
-    print("Recording: arrow keys to move, Z to shoot, LEFT SHIFT to focus, ESC to stop")
+    print("Recording: arrow keys to move, Z to shoot, LEFT SHIFT to focus, X to bomb, ESC to stop")
 
     total_steps = 0
     saved = 0

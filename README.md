@@ -1,42 +1,58 @@
 # touhou-ai-v2
 
 ## Setup
-get the game files from somewhere, put them in res/game.
+get the game files (EoSD patched to 1.02h; the official patches are on [ZUN's page](https://www16.big.or.jp/~zun/html/th06.html)) and put them in res/game. The engine needs the six `.DAT` archives, either under their original names (`紅魔郷CM.DAT`, ...) or without the prefix (`CM.DAT`, ...). It does not need the exe.
 
 create the python venv:
 ```bash
 virtualenv .venv
 source .venv/bin/activate
-```
-
-install the dependencies:
-```bash
-sudo apt update
-sudo apt install -y libepoxy-dev libglfw3-dev libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev libsdl2-mixer-dev
 pip install -r requirements.txt
 ```
 
-build the game:
+build the engine (`lib/th06`, see below). On macOS:
 ```bash
-python lib/touhou/setup.py build
-cd lib/touhou/python && maturin build --release
+brew install premake sdl2 sdl2_image sdl2_ttf
+cd lib/th06 && premake5 gmake && make -C build config=release th06headless
 ```
+On Debian/Ubuntu, install `build-essential libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev` and a [premake5 binary](https://premake.github.io/download), then run `premake5 --no-asoundlib gmake` and the same `make`.
 
-install the game as a dependency to the project (make sure you're in the root of the project):
+The gym (`src/touhou_gym.py`) runs on this engine. The previous PyTouhou-based gym is kept as `src/touhou_gym_pytouhou.py`, and PyTouhou itself (`lib/touhou`) only needs building if you use that file; `src/replay_check.py` uses just its pure-Python replay parser.
+
+## Headless EoSD engine (lib/th06)
+
+`lib/th06` is the [portable branch](https://github.com/GensokyoClub/th06/tree/portable) of the EoSD 1.02h decompilation (GPL-3.0, upstream commit in `lib/th06/UPSTREAM`), plus a shared library (`libth06headless`, built with `TH06_HEADLESS`) that the gym and the replay checker drive frame by frame. It runs the game's own draw and calc chains, by default with a graphics backend that draws nothing. It takes input from the caller, starts the requested game or replay directly instead of the title menu, and records each stage's end state. Changes to the port:
+
+- sin, cos, tan and atan2 are computed in double precision and rounded once to f32, which matches the original's x87 results. Both builds use `-ffp-contract=off`, so no fused multiply-adds.
+- No font is required (without `msgothic.ttc` or `NotoSansJP-Regular.ttf` in the game directory, text is not drawn), the config file is never written back (parallel runs share the game directory), and 1.00 data (`ver0100.dat`) is accepted. `th06_data_version()` reports which version was loaded, and the gym warns when it is not 1.02h.
+- Files are opened relative to the game directory passed to `th06_init`, so the host process's working directory is left alone.
+- Live play: `th06_start_game` starts one stage like the game's stage practice, with the caller's seed; `th06_step` takes the keys for the frame; `th06_get_bullets/lasers/enemies/items` and `th06_get_state` export what the gym observes. `th06_init(dir, 1)` opens the real game window instead, and then `th06_read_input` reads the keyboard and `th06_read_frame` returns the drawn frame.
+- The game records a replay of every live game, as the original does. Its input buffer is fixed at 53998 changes and unchecked in the original, so the library stops recording (not the game) before it overflows.
+
+Build (macOS: `brew install premake sdl2 sdl2_image sdl2_ttf`):
 ```bash
-pip install lib/touhou
-pip install lib/touhou/target/wheels/*.whl
+cd lib/th06 && premake5 gmake && make -C build config=release th06headless   # libth06headless.dylib / .so
 ```
+The game itself builds with `make -C build config=release th06`. It needs the Japanese-named data files and a `msgothic.ttc` font in the game directory.
 
-### Troubleshooting
+### Playing the game
 
-if you get an error at the step installing the local touhou wheel, you might have to update wheel:
 ```bash
-pip install wheel --upgrade
+python src/play.py [--fullscreen]
 ```
+This launches the full game (title menu, sound, score file) from `res/game`, building `lib/th06/th06` first if needed. The game needs a Japanese font for its text, so if the game directory has neither `msgothic.ttc` nor `NotoSansJP-Regular.ttf`, the script links a system font there as `msgothic.ttc`. It also sets the windowed flag in the game's config file. The game writes its config, `score.dat`, `log.txt` and saved replays into the game directory, as the original does.
+
+### Replay sync check
+
+```bash
+python src/replay_check.py -j 10 [--json out.json] [replay ids...]
+```
+This plays every replay in `res/replays/th06` through the engine. The game's replay playback reloads each stage's recorded start state, so each stage is checked on its own. For every stage it compares the frame the stage ended on, the score, and the next stage's recorded lives, bombs, power, rank and point items. It exits non-zero if any stage is out of sync, a replay fails or times out, or no replays are found. `src/th06_engine.py` is the ctypes binding. The engine keeps its state in globals, so each replay runs in its own process.
 
 ## Cleaning
 ```bash
+make -C lib/th06/build clean
+# PyTouhou, if you built it:
 python lib/touhou/setup.py clean
 cd lib/touhou && cargo clean
 ```
@@ -53,7 +69,7 @@ cd lib/touhou && cargo clean
 python src/main.py --record --stage 1 --record-episodes 5 --record-dir demos/
 ```
 
-Controls are limited to the agent's action space: arrow keys to move, Z to shoot, LEFT SHIFT to focus (no bombs). ESC stops recording and saves the episode in progress. Each episode is saved as a compressed `.npz` with `obs/<key>`, `actions`, `rewards`, `terminated` and `stage`. Pass `--mortal` (or `--lives N`) to end an episode on the first (or N-th) hit. Your keys are sampled once per agent step (`--action-repeat` game frames).
+Controls are limited to the agent's action space: arrow keys to move, Z to shoot, SHIFT to focus, X to bomb. Dialogue and the stage results are skipped for you. ESC (or closing the window) stops recording and saves the episode in progress. Each episode is saved as a compressed `.npz` with `obs/<key>`, `actions`, `rewards`, `terminated` and `stage`. Pass `--mortal` (or `--lives N`) to end an episode on the first (or N-th) hit. Your keys are sampled once per agent step (`--action-repeat` game frames).
 
 ### Training from demonstrations
 
@@ -63,12 +79,28 @@ python src/main.py --train --pretrain-demos demos/ --pretrain-epochs 10 <usual t
 
 Before PPO starts, the policy is behavior-cloned on every `.npz` in the directory (the last 10% of each episode is held out for validation) and the value head is fit to the demos' discounted returns. The cloned model is saved to `<output>/pretrained/<run>.zip` so it can be evaluated on its own with `--load`. `--action-repeat` must match the value the demos were recorded with, and demos recorded before an observation-space change are rejected.
 
+### Demonstrations from replays
+
+```
+python src/replay_demos.py --out demos/replays [--difficulties Lunatic] [--shots all] [--stages 1,2,3,4,5]
+```
+This plays the original-game replays in `res/replays/th06` through the engine and saves each stage as a demo episode in the same `.npz` format as `--record`, so `--pretrain-demos demos/replays` takes them as they are. A stage is only saved if it ended exactly as the replay recorded (the check `src/replay_check.py` does), which guarantees the saved actions belong to the saved situations. The observation is the gym's, taken every `--action-repeat` frames, and the action is the keys the player held on the first frame of each step. The stretch before the first enemy and dialogue are left out, as in the gym. Episodes count as invincible (lives fraction 1.0, every death costs `--hit-penalty`), and the rewards use the gym's reward with the flags given here.
+
+The defaults convert Lunatic replays of all four shot types and leave out stage 6, the held-out eval stage. The gym itself plays Reimu A, so the other shot types add data at the price of a different movement speed and shot. Once loaded for pretraining, demos are held without the padding of their entity tables (`EntityTable` in `src/pretrain.py`), about 7 KB per step: the 290k-step Lunatic set takes 2 GB.
+
+### Pretraining on its own
+
+```
+python src/main.py --pretrain-only --pretrain-demos demos/replays --pretrain-epochs 3 --pretrain-batch-size 1024 --device mps -o train/
+```
+Behavior-clones the demos into a new model (or the one given with `--load`) and saves it to `<output>/pretrained/pretrain-<time>.zip`, without starting PPO or wandb. Continue from it with `--train --load <zip>`, or look at it with `--reward-report` or `--record-video`. One epoch visits every 32-step window of the demos, so each step is seen 32 times per epoch; on the first run validation loss rose after the first epoch. A progress line is printed every minute.
+
 ## Docker
 
 The image is built by GitHub Actions on every push to `main` and pushed to `k9rosie/touhou-ai:latest` and `k9rosie/touhou-ai:<commit>`. It has CUDA support and expects a single volume mounted at `/workspace`:
 
 ```
-/workspace/game    the game files (CM.DAT, ST.DAT, IN.DAT, MD.DAT, 102h.exe)
+/workspace/game    the 1.02h game data (CM.DAT, ED.DAT, IN.DAT, MD.DAT, ST.DAT, TL.DAT, with or without the 紅魔郷 prefix)
 /workspace/demos   recorded demonstrations (optional)
 /workspace/train   checkpoints, best models and logs (written by the container)
 ```
@@ -77,9 +109,11 @@ Example on a machine with an NVIDIA GPU:
 
 ```
 docker run --gpus all -v /path/to/workspace:/workspace -e WANDB_API_KEY=... k9rosie/touhou-ai:latest \
-  --train --headless --device cuda --n-envs 14 --train-stages 1,2,3,4,5 --eval-stages 6 \
+  --train --device cuda --n-envs 14 --train-stages 1,2,3,4,5 --eval-stages 6 \
   --pretrain-demos /workspace/demos --ent-coef 0.002 --learning-rate 5e-5 --total-steps 100000000
 ```
+
+Training needs no display: the training envs never draw, and the eval env only opens a game window when `DISPLAY` is set. `--headless` starts a virtual display (Xvfb), which makes the eval env draw and run at 60 fps; it is only needed for `--stream`.
 
 `--game-res-path` and `-o` default to the paths above inside the container.
 
@@ -94,7 +128,24 @@ docker run --gpus all -v /path/to/workspace:/workspace -e WANDB_API_KEY=... -e S
 
 ### Observation
 
-Per entity slot the env reports (see `_get_obs` in `src/touhou_gym.py`): bullets (10): present, position relative to the player at screen and near scale, velocity, hitbox, and a launching flag (visible but not yet lethal); lasers (11): the same for the closest point of the beam plus direction, half width, started/starting flags and the start progress (`frame / start_duration`, 1.0 once the beam is live); enemies (5): present, relative position, hitbox half sizes; items (4): present, relative position, item type. The player vector (5) holds the hitbox extents and the remaining lives as a fraction of the episode's budget (1.0 when invincible). Changing any of these invalidates existing checkpoints and recorded demos (`pretrain.py` rejects demos whose shapes do not match).
+Per entity slot the env reports (see `_get_obs` in `src/touhou_gym.py`):
+
+- **Bullets (17, all 640 slots):** present, position relative to the player at screen and near scale, velocity, hitbox, and a launching flag (visible but not yet lethal). The last seven say what the bullet's script will do to its velocity, since the policy pools bullets as a set and cannot follow one over time: the acceleration this frame (2), whether a direction change is scheduled, the time until it (`frames / 120`), the velocity after it (2; a change aimed at the player uses the player's current position), and whether the bullet bounces off the field edges.
+- **Lasers (11, up to 64):** the same position features for the closest point of the beam, plus direction, half width, started/starting flags and the start progress (`frame / start_duration`, 1.0 once the beam is live).
+- **Enemies (5, the nearest 64):** present, relative position, hitbox half sizes.
+- **Items (4, the nearest 64):** present, relative position, item type. A cleared boss phase or a bomb can put hundreds of items on screen.
+- **Player (9):** the hitbox extents, the remaining lives as a fraction of the episode's budget (1.0 when invincible), the bomb stock (`bombs / 8`), the invulnerability left (`invulnerable_time / 360`: a respawn's 240 frames read 0.667, the longest bombs' 360 read 1.0), the shot power (`power / 128`) and the deathbomb window (`frames_left / 8` from the moment a bullet hits until the death is committed, 0 otherwise; a bomb inside it cancels the death).
+- **Boss (6):** present, relative position, the health bar (life of the current phase), whether a spell card is active, and the time left in the phase (`frames / 3600`, 1.0 without a timer).
+
+The stage number is not observed, so a held-out stage gives the network no input it has not seen in training. Changing any of these invalidates existing checkpoints and recorded demos (`pretrain.py` rejects demos whose shapes do not match).
+
+### Episodes
+
+An episode is one stage of the original game on Lunatic with Reimu A, started like the game's stage practice (power 0 on stage 1, 64 on stage 2, 128 from stage 3; 3 bombs; rank starts at 16 and moves as in the game). `reset(seed=...)` seeds the stage's random generator, so a seed and a sequence of actions always give the same episode. The empty stretch before the first enemy is skipped, and so are dialogue and the stage results (played through with the skip key held; those frames are not agent frames). The episode ends when the stage is cleared (`cleared` = 1) or on the hit that exhausts the lives budget.
+
+### Bombs
+
+The action space is `[direction(9), shoot(2), focus(2), bomb(2)]`. Bombs, deaths and respawns are the original game's: a bomb starts on a fresh X press (holding X does not repeat it); a hit opens a deathbomb window of a few frames, and a bomb pressed in it cancels the death; otherwise the death is committed (power items drop, power -16), a life is spent and the bomb stock resets to 3 at the respawn, which is followed by 240 frames of invulnerability. Reimu A's bomb lasts 300 frames with 360 of invulnerability. The score term pays nothing while a bomb is active and for 75 frames after it ends (its last star items are still flying in), so the star items and kills don't pay back `--bomb-penalty`. Items dropped by enemies the bomb killed can still be picked up later. A hit counts (`hits`, the hit penalty, the lives budget) once the death is committed, so a deathbombed hit costs only the bomb.
 
 ### Lives
 
@@ -102,14 +153,15 @@ Per entity slot the env reports (see `_get_obs` in `src/touhou_gym.py`): bullets
 
 ### Reward
 
-Per game frame the env rewards score gains and penalizes hits, incoming bullets, standing still and hugging the top/left/right edges (`_frame_reward` in `src/touhou_gym.py`). Each term is summed per episode and reported in the step `info` dict as `reward_score`, `reward_hits`, `reward_danger`, `reward_still` and `reward_edge` (their sum is the episode return), next to `hits`, `score`, `cleared`, `frames` and `items` (score-yielding item pickups). Training logs them to wandb as `rollout/ep_reward_<term>_mean` and the eval callback as `eval/mean_ep_reward_<term>`. The per-step breakdown is in `info['step_reward']`.
+Per game frame the env rewards score gains and penalizes hits, bombs and incoming bullets (`_frame_reward` in `src/touhou_gym.py`). Where the player stands is not rewarded or penalized: earlier versions charged for standing still and for being near the top, left or right edge, which penalized what good players do (holding a safe spot, going to the top of the screen to collect items). Each term is summed per episode and reported in the step `info` dict as `reward_score`, `reward_hits`, `reward_bomb` and `reward_danger` (their sum is the episode return), next to `hits`, `bombs`, `score`, `cleared`, `frames` and `items` (item pickups, star items included). Training logs them to wandb as `rollout/ep_reward_<term>_mean` and the eval callback as `eval/mean_ep_reward_<term>`. The per-step breakdown is in `info['step_reward']`.
 
-The balance is configurable; the defaults reproduce the historical reward exactly:
+The balance is configurable. The reward formula is the historical one plus the bomb term, but the gym now runs on the original game's logic (`lib/th06`) instead of PyTouhou, so hit timing, bullet patterns, rank and scoring all differ and returns are not comparable with older runs:
 
 | flag | env var | default | purpose |
 |---|---|---|---|
 | `--hit-penalty` | `HIT_PENALTY` | 2.0 | penalty per hit that leaves lives to spare (every hit in invincible envs) |
 | `--fatal-hit-penalty` | `FATAL_HIT_PENALTY` | 5.0 | penalty for the hit that ends an episode in envs with lives |
+| `--bomb-penalty` | `BOMB_PENALTY` | 1.0 | penalty per bomb used; every hit refills the stock to 3, so bombs are otherwise close to free |
 | `--score-reward-scale` | `SCORE_REWARD_SCALE` | 0.1 | multiplier on the `log1p(score_delta / 1000)` score term |
 | `--score-reward-cap` | `SCORE_REWARD_CAP` | none | optional per-frame cap on the score term |
 | `--danger-weighted-score` | `DANGER_WEIGHTED_SCORE` | off | scale the score term by `1 - min(danger, 1)` so pickups under fire pay less |

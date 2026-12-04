@@ -1,5 +1,7 @@
 import glob
 import os
+import sys
+import time
 
 import numpy as np
 import torch as th
@@ -11,15 +13,96 @@ STEPS_BEFORE_HIT = 30
 STEPS_AFTER_HIT = 32
 MIN_EPISODES_FOR_HOLDOUT = 10
 SEQUENCE_LENGTH = 32
+PROGRESS_INTERVAL = 60  # seconds between progress lines within an epoch
+
+
+class EntityTable:
+    """One observation key of shape (slots, features) per step, stored without its padding.
+
+    The env pads every entity table (bullets, lasers, ...) with all-zero rows up to a fixed number of
+    slots, and a row's first feature is its "present" flag. Only the present rows are kept, with the slot
+    each one sat in, so a step costs memory for the entities it has instead of for every slot.
+    """
+
+    def __init__(self, shape):
+        self.shape = tuple(shape)
+        self._rows, self._slots, self._counts = [], [], []
+
+    @staticmethod
+    def fits(value):
+        """True if the array is a padded entity table: 3-d, and every row without the flag is all zero."""
+        if value.ndim != 3:
+            return False
+        return not np.abs(value).sum(axis=2)[value[:, :, 0] <= 0].any()
+
+    def add(self, value):
+        present = value[:, :, 0] > 0
+        steps, slots = np.nonzero(present)
+        self._rows.append(value[steps, slots])
+        self._slots.append(slots.astype(np.uint16))
+        self._counts.append(present.sum(axis=1).astype(np.int64))
+
+    def finish(self):
+        self.rows = np.concatenate(self._rows)
+        self.slots = np.concatenate(self._slots)
+        self.counts = np.concatenate(self._counts)
+        self.offsets = np.cumsum(self.counts) - self.counts
+        del self._rows, self._slots, self._counts
+
+    @property
+    def nbytes(self):
+        return self.rows.nbytes + self.slots.nbytes + self.counts.nbytes + self.offsets.nbytes
+
+    def gather(self, steps, valid=None):
+        """Padded (len(steps), slots, features) array for the given steps; steps with valid=False come back zero."""
+        counts = self.counts[steps]
+        if valid is not None:
+            counts = np.where(valid, counts, 0)
+        out = np.zeros((len(steps),) + self.shape, dtype=self.rows.dtype)
+        total = int(counts.sum())
+        if total:
+            first = np.cumsum(counts) - counts
+            within = np.arange(total) - np.repeat(first, counts)
+            source = np.repeat(self.offsets[steps], counts) + within
+            out[np.repeat(np.arange(len(steps)), counts), self.slots[source]] = self.rows[source]
+        return out
+
+
+class DenseColumn:
+    """An observation key kept as a plain (steps, ...) array."""
+
+    def __init__(self, shape):
+        self.shape = tuple(shape)
+        self._parts = []
+
+    def add(self, value):
+        self._parts.append(value)
+
+    def finish(self):
+        self.values = np.concatenate(self._parts)
+        del self._parts
+
+    @property
+    def nbytes(self):
+        return self.values.nbytes
+
+    def gather(self, steps, valid=None):
+        out = self.values[steps]  # fancy indexing copies
+        if valid is not None:
+            out[~valid] = 0
+        return out
 
 
 class DemoDataset:
+    """All demo episodes of a directory in memory, entity tables stored without padding (see EntityTable)."""
+
     def __init__(self, demo_dir, frame_stack_size, action_repeat, gamma, val_fraction=0.1):
         paths = sorted(glob.glob(os.path.join(demo_dir, '*.npz')))
         if not paths:
             raise ValueError(f"No demonstrations found in {demo_dir}")
 
-        obs, actions, returns, starts, imitate, train_idx, val_idx = {}, [], [], [], [], [], []
+        self.obs = {}
+        actions, returns, starts, imitate, train_idx, val_idx = [], [], [], [], [], []
         n_val_episodes = max(1, int(len(paths) * val_fraction)) if len(paths) >= MIN_EPISODES_FOR_HOLDOUT else 0
         offset = 0
         for episode, path in enumerate(paths):
@@ -32,6 +115,8 @@ class DemoDataset:
 
             if demo_action_repeat != action_repeat:
                 raise ValueError(f"{path} was recorded with action repeat {demo_action_repeat}, training uses {action_repeat}")
+            if episode and set(episode_obs) != set(self.obs):
+                raise ValueError(f"{path} has observation keys {sorted(episode_obs)}, earlier demos have {sorted(self.obs)}")
 
             length = len(episode_actions)
             episode_returns = np.zeros(length, dtype=np.float32)
@@ -41,7 +126,14 @@ class DemoDataset:
                 episode_returns[t] = running
 
             for key, value in episode_obs.items():
-                obs.setdefault(key, []).append(value)
+                if key not in self.obs:
+                    self.obs[key] = (EntityTable if EntityTable.fits(value) else DenseColumn)(value.shape[1:])
+                column = self.obs[key]
+                if value.shape[1:] != column.shape:
+                    raise ValueError(f"{path}: observation '{key}' has shape {value.shape[1:]}, earlier demos have {column.shape}")
+                if isinstance(column, EntityTable) and not EntityTable.fits(value):
+                    raise ValueError(f"{path}: observation '{key}' has data in rows without the present flag")
+                column.add(value)
             actions.append(episode_actions)
             returns.append(episode_returns)
             starts.append(np.full(length, offset, dtype=np.int64))
@@ -60,7 +152,8 @@ class DemoDataset:
                 val_idx.append(indices[length - n_val:])
             offset += length
 
-        self.obs = {k: np.concatenate(v) for k, v in obs.items()}
+        for column in self.obs.values():
+            column.finish()
         self.actions = np.concatenate(actions)
         self.returns = np.concatenate(returns)
         self.starts = np.concatenate(starts)
@@ -79,11 +172,16 @@ class DemoDataset:
     def __len__(self):
         return len(self.actions)
 
+    @property
+    def nbytes(self):
+        """Memory held by the observations."""
+        return sum(column.nbytes for column in self.obs.values())
+
     def check_spaces(self, observation_space, action_space):
         if set(self.obs) != set(observation_space.spaces):
             raise ValueError(f"Demo observation keys {sorted(self.obs)} do not match env keys {sorted(observation_space.spaces)}")
         for key, space in observation_space.spaces.items():
-            shape = self.obs[key].shape[1:-1] + (self.obs[key].shape[-1] * self.frame_stack_size,)
+            shape = self.obs[key].shape[:-1] + (self.obs[key].shape[-1] * self.frame_stack_size,)
             if shape != space.shape:
                 raise ValueError(f"Demo observation '{key}' has stacked shape {shape}, env expects {space.shape}")
         if self.actions.shape[1:] != action_space.shape or np.any(self.actions.max(axis=0) >= action_space.nvec):
@@ -99,14 +197,14 @@ class DemoDataset:
     def batch(self, indices, device):
         starts = self.starts[indices]
         obs = {}
-        for key, value in self.obs.items():
+        for key, column in self.obs.items():
+            # frame stacking: older frames first, zeros before the start of the episode
             frames = []
             for back in range(self.frame_stack_size - 1, -1, -1):
                 frame_idx = indices - back
-                frame = value[np.maximum(frame_idx, starts)].copy()
-                frame[frame_idx < starts] = 0
-                frames.append(frame)
-            obs[key] = th.as_tensor(np.concatenate(frames, axis=-1), device=device)
+                valid = frame_idx >= starts
+                frames.append(column.gather(np.maximum(frame_idx, starts), None if valid.all() else valid))
+            obs[key] = th.as_tensor(frames[0] if len(frames) == 1 else np.concatenate(frames, axis=-1), device=device)
         actions = th.as_tensor(self.actions[indices], device=device)
         returns = th.as_tensor(self.returns[indices], device=device)
         imitate = th.as_tensor(self.imitate[indices], device=device)
@@ -165,8 +263,10 @@ def pretrain(
 
     dataset = DemoDataset(demo_dir, frame_stack_size, action_repeat, model.gamma)
     dataset.check_spaces(model.observation_space, model.action_space)
-    print(f"Pretraining on {dataset.n_episodes} episodes, {len(dataset.train_idx)} train / {len(dataset.val_idx)} val windows "
-          f"of {SEQUENCE_LENGTH} steps, {1 - dataset.imitate.mean():.1%} of steps excluded from imitation around hits")
+    print(f"Pretraining on {dataset.n_episodes} episodes ({len(dataset)} steps, {dataset.nbytes / 1e9:.2f} GB of observations), "
+          f"{len(dataset.train_idx)} train / {len(dataset.val_idx)} val windows "
+          f"of {SEQUENCE_LENGTH} steps, {1 - dataset.imitate.mean():.1%} of steps excluded from imitation around hits",
+          flush=True)
     n_windows = max(batch_size // SEQUENCE_LENGTH, 1)
     if not fit_value:
         # Demo rewards were computed under whichever reward the recorder ran with; skip the
@@ -181,10 +281,18 @@ def pretrain(
     for epoch in range(epochs):
         policy.set_training_mode(True)
         indices = rng.permutation(dataset.train_idx)
+        epoch_start = time.time()
+        next_report = PROGRESS_INTERVAL
         for i in range(0, len(indices), n_windows):
             batch_idx = indices[i:i + n_windows]
             if len(batch_idx) < 2:
                 continue
+            if time.time() - epoch_start >= next_report:
+                done = i / len(indices)
+                elapsed = time.time() - epoch_start
+                print(f"[pretrain {epoch + 1}/{epochs}] {done:.0%} of the epoch, {elapsed / 60:.1f} min elapsed, "
+                      f"about {elapsed / max(done, 1e-9) * (1 - done) / 60:.1f} min left", flush=True)
+                next_report += PROGRESS_INTERVAL
             obs, actions, returns, imitate, episode_starts = dataset.sequence_batch(batch_idx, device)
             values, log_prob, entropy = policy.evaluate_actions(obs, actions, zero_states(policy, len(batch_idx), device), episode_starts)
             weight = imitate.float()
@@ -204,9 +312,11 @@ def pretrain(
             'pretrain/val_acc_direction': accuracy[0],
             'pretrain/val_acc_shoot': accuracy[1],
             'pretrain/val_acc_focus': accuracy[2],
+            'pretrain/val_acc_bomb': accuracy[3],
         }
         print(f"[pretrain {epoch + 1}/{epochs}] nll={nll:.4f} value_mse={value_error:.4f} "
-              f"acc direction={accuracy[0]:.3f} shoot={accuracy[1]:.3f} focus={accuracy[2]:.3f}")
+              f"acc direction={accuracy[0]:.3f} shoot={accuracy[1]:.3f} focus={accuracy[2]:.3f} bomb={accuracy[3]:.3f}")
+        sys.stdout.flush()
 
     policy.set_training_mode(False)
     return metrics

@@ -144,3 +144,9 @@ cdef class Window:
 
     cdef void toggle_fullscreen(self) nogil:
         self.win.toggle_fullscreen()
+
+
+    cdef tuple get_framebuffer_size(self):
+        if self.win is None:
+            return None
+        return self.win.get_framebuffer_size()
