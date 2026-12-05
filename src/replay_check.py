@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib', 'touhou'))
 from pytouhou.formats.t6rp import T6RP  # noqa: E402  (pure-Python replay parser)
 
-from th06_engine import Engine, IN_GAME  # noqa: E402
+from th06_engine import Engine, IN_GAME, ReplayError  # noqa: E402
 
 DIFFICULTIES = ['Easy', 'Normal', 'Hard', 'Lunatic', 'Extra']
 SHOTS = ['ReimuA', 'ReimuB', 'MarisaA', 'MarisaB']
@@ -99,7 +99,11 @@ def main():
     args = parser.parse_args()
 
     if args.worker:
-        print('RESULT ' + json.dumps(check_replay((args.worker, args.game_res_path))), flush=True)
+        try:
+            result = check_replay((args.worker, args.game_res_path))
+        except ReplayError as e:
+            result = {'replay': os.path.basename(args.worker), 'skipped': e.reason}
+        print('RESULT ' + json.dumps(result), flush=True)
         return
 
     paths = sorted(glob.glob(os.path.join(args.replays, '*.rpy')))
@@ -130,6 +134,9 @@ def main():
         if 'error' in r:
             print(f"{r['replay']:16} ERROR {r['error']}")
             continue
+        if 'skipped' in r:
+            print(f"{r['replay']:16} SKIPPED {r['skipped']}")
+            continue
         versions.add(r['data_version'])
         cells = []
         for s in r['stages']:
@@ -137,7 +144,9 @@ def main():
             synced += s['synced']
             cells.append(f"{s['stage']}:ok" if s['synced'] else f"{s['stage']}:" + ','.join(sorted(s['mismatches'])))
         print(f"{r['replay']:16} {r['difficulty']:8} {r['shot']:8} " + ' | '.join(cells))
-    print(f"\n{synced}/{total} stages in sync (game data version {', '.join(sorted(versions))})")
+    skipped = sum('skipped' in r for r in results)
+    print(f"\n{synced}/{total} stages in sync (game data version {', '.join(sorted(versions))})"
+          + (f", {skipped} replays skipped (the engine cannot play them)" if skipped else ''))
     if args.json:
         with open(args.json, 'w') as f:
             json.dump(results, f, indent=1)

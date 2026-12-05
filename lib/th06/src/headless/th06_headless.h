@@ -86,6 +86,8 @@ typedef struct th06_state
 
 // render: 0 = no window (draws nothing), 1 = open the game window.
 int th06_init(const char *game_dir, int render);
+// Returns non-zero, starting nothing, for a file the game would not list: not a replay, a wrong
+// checksum, or recorded by another game version.
 int th06_start_replay(const char *replay_path, int stage, int difficulty, int shottype, int lives, int bombs);
 // Start one stage as stage practice does (power 0/64/128 by stage). lives = spare lives. seed < 0 keeps
 // the generator's current state. A game already running is abandoned.

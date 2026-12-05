@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from pytouhou.formats.t6rp import T6RP  # noqa: E402  (pure-Python replay parser)
 
 from replay_check import DIFFICULTIES, SHOTS, stage_expectations, stage_mismatches  # noqa: E402
-from th06_engine import IN_GAME  # noqa: E402
+from th06_engine import IN_GAME, ReplayError  # noqa: E402
 
 MAX_FRAMES = 400_000  # safety stop per replay (a full game is ~110k frames)
 MIN_STEPS = 60
@@ -145,7 +145,10 @@ def main():
     out_dir = os.path.abspath(args.out)
 
     if args.worker:
-        result = convert_replay(args.worker, args.game_res_path, out_dir, stages, args.action_repeat, reward_kwargs)
+        try:
+            result = convert_replay(args.worker, args.game_res_path, out_dir, stages, args.action_repeat, reward_kwargs)
+        except ReplayError as e:
+            result = {'replay': os.path.basename(args.worker), 'skipped': e.reason}
         print('RESULT ' + json.dumps(result), flush=True)
         return
 
@@ -189,6 +192,9 @@ def main():
         if 'error' in r:
             errors += 1
             print(f"{r['replay']:16} ERROR {r['error']}")
+            continue
+        if 'skipped' in r:
+            print(f"{r['replay']:16} SKIPPED {r['skipped']}")
             continue
         cells = []
         for s in r['stages']:
