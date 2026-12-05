@@ -16,11 +16,24 @@ PY="$VENV/bin/python"
 export PYTHONUNBUFFERED=1
 JOBS=$(vcpus)
 
+# The game data and the replays are read from local disk: every env loads stage files from the game
+# directory, and reads from the volume are slow (the replay check took 3 minutes from local disk and
+# had not finished after 25 from the volume).
+GAME=$LOCAL/data/game
+REPLAYS=$LOCAL/data/replays/th06
+
 need_game() {
     if ! ls "$VOL"/data/game/*CM.DAT >/dev/null 2>&1; then
         log "no game data in $VOL/data/game; upload it with: rp.py push --data"
         exit 2
     fi
+    copy_tree "$VOL/data/game" "$GAME"
+}
+
+# 0 if there are replays (copied to local disk)
+have_replays() {
+    ls "$VOL"/data/replays/th06/*.rpy >/dev/null 2>&1 || return 1
+    copy_tree "$VOL/data/replays/th06" "$REPLAYS"
 }
 
 n_envs() {
@@ -36,12 +49,12 @@ n_envs() {
 
 step_check() {
     need_game
-    if ! ls "$VOL"/data/replays/th06/*.rpy >/dev/null 2>&1; then
+    if ! have_replays; then
         log "check: no replays in $VOL/data/replays/th06, skipping"; return 0
     fi
     log "check: replay_check.py -j $JOBS"
     set +e
-    "$PY" src/replay_check.py -j "$JOBS" --replays "$VOL/data/replays/th06" --game-res-path "$VOL/data/game" \
+    "$PY" src/replay_check.py -j "$JOBS" --replays "$REPLAYS" --game-res-path "$GAME" \
         --json "$LOCAL/logs/replay_check.json" 2>&1 | tee "$LOCAL/logs/replay_check.txt" | tail -5
     set -e
     cp -f "$LOCAL/logs/replay_check.json" "$LOCAL/logs/replay_check.txt" "$STATE/" 2>/dev/null || true
@@ -59,13 +72,13 @@ step_demos() {
     if [ -f "$vol_demos/.complete" ] || { [ "$DEMOS" = replays ] && [ "$(demo_count "$vol_demos")" -ge "$EXPECTED_DEMO_EPISODES" ]; }; then
         log "demos: $(demo_count "$vol_demos") episodes in $vol_demos, skipping"; return 0
     fi
-    if ! ls "$VOL"/data/replays/th06/*.rpy >/dev/null 2>&1; then
+    if ! have_replays; then
         log "demos: no replays in $VOL/data/replays/th06 and no demos; upload them with: rp.py push --data"; exit 2
     fi
     log "demos: replay_demos.py $DEMO_ARGS -j $JOBS"
     rm -rf "$local_demos"; mkdir -p "$local_demos"
     # shellcheck disable=SC2086
-    "$PY" src/replay_demos.py --replays "$VOL/data/replays/th06" --game-res-path "$VOL/data/game" \
+    "$PY" src/replay_demos.py --replays "$REPLAYS" --game-res-path "$GAME" \
         --out "$local_demos" -j "$JOBS" $DEMO_ARGS 2>&1 | tee "$LOCAL/logs/replay_demos-$DEMOS.txt" | tail -5
     log "demos: $(demo_count "$local_demos") episodes, $(du -sh "$local_demos" | cut -f1), copying to the volume"
     copy_tree "$local_demos" "$vol_demos"
@@ -84,6 +97,7 @@ local_demos() {
 }
 
 step_pretrain() {
+    need_game
     if [ -n "$(latest_pretrained)" ]; then
         log "pretrain: $(latest_pretrained) exists, skipping"; return 0
     fi
@@ -91,7 +105,8 @@ step_pretrain() {
     local demos; demos=$(local_demos)
     log "pretrain: $PRETRAIN_ARGS on $(demo_count "$demos") demo episodes, device $DEVICE"
     # shellcheck disable=SC2086
-    "$PY" src/main.py --pretrain-only --pretrain-demos "$demos" $PRETRAIN_ARGS --device "$DEVICE" -o "$LOCAL/train/"
+    "$PY" src/main.py --pretrain-only --pretrain-demos "$demos" $PRETRAIN_ARGS --device "$DEVICE" \
+        --game-res-path "$GAME" -o "$LOCAL/train/"
     sync_up
 }
 
@@ -115,7 +130,7 @@ step_train() {
     log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args}"
     # shellcheck disable=SC2086
     "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS $stream_args \
-        --game-res-path "$VOL/data/game" -o "$LOCAL/train/"
+        --game-res-path "$GAME" -o "$LOCAL/train/"
     sync_up
     touch "$STATE/train.done"
 }
@@ -135,7 +150,7 @@ step_bench() {
     # shellcheck disable=SC2086
     WANDB_MODE=offline "$PY" src/main.py --train ${load:+--load "$load"} --device "${BENCH_DEVICE:-$DEVICE}" --n-envs "$n" \
         $TRAIN_ARGS $stream_args --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
-        --game-res-path "$VOL/data/game" -o "$LOCAL/bench/" 2>&1 | grep -E --line-buffered 'fps|total_timesteps|time_elapsed|Error|error' || true
+        --game-res-path "$GAME" -o "$LOCAL/bench/" 2>&1 | grep -E --line-buffered 'fps|total_timesteps|time_elapsed|Error|error' || true
 }
 
 case "${1:-pipeline}" in
