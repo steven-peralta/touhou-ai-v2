@@ -153,6 +153,8 @@ step_train() {
     case "${STREAM_KEY:-}" in ''|'{{'*) ;; *) [ "${STREAM:-1}" = 1 ] && stream_args="--stream --headless" ;; esac
     # resumed runs are new wandb runs; the group keeps the pieces of one run (pod name) together
     export WANDB_RUN_GROUP=${TOUHOU_RUN:-main} WANDB_TAGS=${TOUHOU_RUN:-main}
+    # free text for the wandb run's notes (what the run is for); the code adds its own description
+    if [ -n "${RUN_NOTES:-}" ]; then export WANDB_NOTES=$RUN_NOTES; fi
     log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args} ${imitation_args}"
     # shellcheck disable=SC2086
     "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS $stream_args \
