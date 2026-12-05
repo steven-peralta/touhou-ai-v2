@@ -75,14 +75,27 @@ step_demos() {
     if ! have_replays; then
         log "demos: no replays in $VOL/data/replays/th06 and no demos; upload them with: rp.py push --data"; exit 2
     fi
-    log "demos: replay_demos.py $DEMO_ARGS -j $JOBS"
-    rm -rf "$local_demos"; mkdir -p "$local_demos"
-    # shellcheck disable=SC2086
-    "$PY" src/replay_demos.py --replays "$REPLAYS" --game-res-path "$GAME" \
-        --out "$local_demos" -j "$JOBS" $DEMO_ARGS 2>&1 | tee "$LOCAL/logs/replay_demos-$DEMOS.txt" | tail -5
+    if [ -f "$local_demos/.converted" ]; then
+        log "demos: $(demo_count "$local_demos") episodes already converted on local disk"
+    else
+        log "demos: replay_demos.py $DEMO_ARGS -j $JOBS"
+        rm -rf "$local_demos"; mkdir -p "$local_demos"
+        # replay_demos.py exits non-zero when a replay fails; the episodes of the others are still good
+        set +e
+        # shellcheck disable=SC2086
+        "$PY" src/replay_demos.py --replays "$REPLAYS" --game-res-path "$GAME" \
+            --out "$local_demos" -j "$JOBS" $DEMO_ARGS > "$LOCAL/logs/replay_demos-$DEMOS.txt" 2>&1
+        set -e
+        tail -1 "$LOCAL/logs/replay_demos-$DEMOS.txt"
+        grep ERROR "$LOCAL/logs/replay_demos-$DEMOS.txt" | cut -c1-200 | while read -r line; do log "demos: $line"; done
+        cp -f "$LOCAL/logs/replay_demos-$DEMOS.txt" "$STATE/" 2>/dev/null || true
+        if [ "$(demo_count "$local_demos")" -eq 0 ]; then
+            log "demos: no episodes converted"; exit 1
+        fi
+        touch "$local_demos/.converted"
+    fi
     log "demos: $(demo_count "$local_demos") episodes, $(du -sh "$local_demos" | cut -f1), copying to the volume"
     copy_tree "$local_demos" "$vol_demos"
-    cp -f "$LOCAL/logs/replay_demos-$DEMOS.txt" "$STATE/" 2>/dev/null || true
     touch "$vol_demos/.complete"
 }
 
