@@ -38,6 +38,8 @@ class ImitationTerm:
                 f"coef {self.coef0:g} falling linearly to 0 at {self.decay_steps:,} steps, "
                 f"{self.n_windows} windows of {SEQUENCE_LENGTH} demo steps per PPO minibatch")
 
+    __str__ = describe  # wandb's SB3 callback puts str() of every model attribute into the run config
+
     def loss(self, policy, device):
         """NLL of the demo actions on a random batch of training windows (steps around hits excluded)."""
         windows = self.dataset.train_idx[self.rng.integers(len(self.dataset.train_idx), size=self.n_windows)]
