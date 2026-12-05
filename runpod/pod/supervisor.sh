@@ -12,7 +12,7 @@ flock -n 9 || { log "supervisor already running"; exit 0; }
 
 job=$(cat "$STATE/job" 2>/dev/null || true)
 [ -n "$job" ] || { log "no job in $STATE/job"; exit 0; }
-rm -f "$STATE/failed" "$STATE/finished"
+rm -f "$STATE/failed" "$STATE/finished" "$STATE/stop-requested"
 echo "$job" > "$STATE/running"
 
 if ! bash "$HERE/bootstrap.sh"; then

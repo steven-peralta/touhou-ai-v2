@@ -440,11 +440,14 @@ def stop_job(pod):
     print('stopping the job (checkpoints are synced to the volume first)')
     remote(pod, f'''
 touch {VOL}/state/paused {VOL}/state/stop-requested
+free() {{ flock -n /tmp/touhou-supervisor.lock true; }}
 # [s]rc: the pattern must not match this shell's own command line
 pkill -INT -f '[s]rc/(main|replay_demos|replay_check).py' || true
-for i in $(seq 90); do flock -n /tmp/touhou-supervisor.lock true && break; sleep 2; done
-flock -n /tmp/touhou-supervisor.lock true || {{ echo "  still running after 3 min, killing"; pkill -KILL -f '[s]rc/(main|replay_demos|replay_check).py' || true; sleep 5; }}
-rm -f {VOL}/state/stop-requested
+for i in $(seq 90); do free && break; sleep 2; done
+free || {{ echo "  still running after 3 min, killing"; pkill -KILL -f '[s]rc/(main|replay_demos|replay_check).py' || true; }}
+# the supervisor copies the checkpoints to the volume before it lets go of the lock
+for i in $(seq 150); do free && break; sleep 2; done
+free || echo "  the supervisor is still running"
 echo "  stopped"''', check=False)
 
 
