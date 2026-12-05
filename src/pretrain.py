@@ -16,6 +16,18 @@ SEQUENCE_LENGTH = 32
 PROGRESS_INTERVAL = 60  # seconds between progress lines within an epoch
 
 
+def concatenate_freeing(parts):
+    """np.concatenate(parts), releasing each part once it is copied: peak memory is the result plus one
+    part instead of twice the data, which matters when the demos take most of the machine's RAM."""
+    out = np.empty((sum(len(part) for part in parts),) + parts[0].shape[1:], dtype=parts[0].dtype)
+    position = 0
+    for i, part in enumerate(parts):
+        out[position:position + len(part)] = part
+        position += len(part)
+        parts[i] = None
+    return out
+
+
 class EntityTable:
     """One observation key of shape (slots, features) per step, stored without its padding.
 
@@ -43,9 +55,9 @@ class EntityTable:
         self._counts.append(present.sum(axis=1).astype(np.int64))
 
     def finish(self):
-        self.rows = np.concatenate(self._rows)
-        self.slots = np.concatenate(self._slots)
-        self.counts = np.concatenate(self._counts)
+        self.rows = concatenate_freeing(self._rows)
+        self.slots = concatenate_freeing(self._slots)
+        self.counts = concatenate_freeing(self._counts)
         self.offsets = np.cumsum(self.counts) - self.counts
         del self._rows, self._slots, self._counts
 
@@ -79,7 +91,7 @@ class DenseColumn:
         self._parts.append(value)
 
     def finish(self):
-        self.values = np.concatenate(self._parts)
+        self.values = concatenate_freeing(self._parts)
         del self._parts
 
     @property
@@ -309,7 +321,14 @@ def pretrain(
 
         eval_idx = dataset.val_idx if len(dataset.val_idx) else dataset.train_idx
         nll, accuracy, value_error = evaluate(policy, dataset, eval_idx, batch_size, device)
+        # the same measures on as many training windows: equal to validation means the model (or the
+        # noise in human play) is the limit, clearly better means it is memorising and more data helps
+        train_sample = rng.choice(dataset.train_idx, min(len(eval_idx), len(dataset.train_idx)), replace=False)
+        train_nll, train_accuracy, _ = evaluate(policy, dataset, train_sample, batch_size, device)
         metrics = {
+            'pretrain/train_nll': train_nll,
+            'pretrain/train_acc_direction': train_accuracy[0],
+            'pretrain/train_acc_focus': train_accuracy[2],
             'pretrain/val_nll': nll,
             'pretrain/val_value_mse': value_error,
             'pretrain/val_acc_direction': accuracy[0],
@@ -318,7 +337,8 @@ def pretrain(
             'pretrain/val_acc_bomb': accuracy[3],
         }
         print(f"[pretrain {epoch + 1}/{epochs}] nll={nll:.4f} value_mse={value_error:.4f} "
-              f"acc direction={accuracy[0]:.3f} shoot={accuracy[1]:.3f} focus={accuracy[2]:.3f} bomb={accuracy[3]:.3f}")
+              f"acc direction={accuracy[0]:.3f} shoot={accuracy[1]:.3f} focus={accuracy[2]:.3f} bomb={accuracy[3]:.3f}"
+              f" | on training windows: nll={train_nll:.4f} direction={train_accuracy[0]:.3f} focus={train_accuracy[2]:.3f}")
         sys.stdout.flush()
 
     policy.set_training_mode(False)
