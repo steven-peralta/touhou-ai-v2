@@ -67,12 +67,17 @@ Jobs (`rp.py start <job>`), each skipping what is already done:
 | `demos` | `src/replay_demos.py`, unless the volume already has the 43 demo episodes |
 | `pretrain` | behaviour cloning on the demos, unless a pretrained model exists |
 | `train` | PPO from the newest checkpoint, else from the newest pretrained model |
-| `bench` | 3 PPO updates without wandb, to measure steps/s (`--set BENCH_DEVICE=cpu`) |
+| `bench` | 3 PPO updates without wandb, to measure steps/s (on the pod: `BENCH_DEVICE=cpu`, `BENCH_UPDATES=2`, `BENCH_STREAM=1` to include the stream, recorded to a file instead of going live) |
 
 The settings are in `runpod/train.env` (the PPO flags of the stopped Mac run, `N_ENVS`, `DEVICE`,
 `STREAM`, ...). Override one on the volume without a commit: `rp.py start --set DEVICE=cpu`.
 `N_ENVS=auto` picks vCPUs - 2 (at most 32) once and keeps it in `state/n_envs`, because
 `n_envs x n_steps` is the batch of one update; delete that file to choose again.
+
+A run that continues from a checkpoint or a pretrained model prints no progress table (SB3 keeps the
+loaded model's `verbose=0`), so a quiet job log is normal: watch wandb, or the newest checkpoint in
+`rp.py status`. Measured on a secure RTX 3090 pod (32 vCPUs, 30 envs, CUDA, streaming on): about
+630 steps/s; pretraining one epoch takes 21 minutes.
 
 Uploading data: `rp.py push --data` sends `res/game` and `res/replays/th06`; `--demos` sends
 `demos/replays` (929 MB, or let the `demos` job regenerate them from the replays).

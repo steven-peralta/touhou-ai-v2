@@ -1,4 +1,6 @@
+import atexit
 import os
+import time
 from datetime import datetime
 
 from PIFE import PIFEFeatureExtractor, CombinedPIFEFeatureExtractor
@@ -76,6 +78,35 @@ def pretrain_only(
     model.save(pretrained_path)
     print(f"Saved pretrained model to {pretrained_path}.zip")
     return pretrained_path + '.zip', metrics
+
+
+def stop_env_processes(vec_env, timeout=10):
+    """Stop a SubprocVecEnv's processes at interpreter exit, whatever state they are in.
+
+    Left to multiprocessing's own exit handler they get SIGTERM and are then joined without a timeout,
+    and an env with a window never dies from SIGTERM (SDL turns it into a quit event nobody reads), so
+    the exit hung. Registered with atexit right after the envs are made, this runs before that handler
+    on every way out: the end of training, an exception anywhere in train(), Ctrl-C.
+    It does not use SubprocVecEnv.close(), which waits for replies that never come once a worker has
+    died mid-step: it asks every worker to close, waits, and kills the ones still there.
+    """
+    while hasattr(vec_env, 'venv'):
+        vec_env = vec_env.venv
+    if getattr(vec_env, 'closed', True):
+        return
+    vec_env.closed = True
+    for remote in vec_env.remotes:
+        try:
+            remote.send(('close', None))
+        except Exception:
+            pass
+    deadline = time.time() + timeout
+    for process in vec_env.processes:
+        process.join(max(0.0, deadline - time.time()))
+    for process in vec_env.processes:
+        if process.is_alive():
+            process.kill()
+            process.join(5)
 
 
 def train(
@@ -164,6 +195,7 @@ def train(
     env = SubprocVecEnv([lambda l=l: TouhouGym(disable_render=not render_train, stage_num=stage_num, random_stage=random_stage, stages=train_stages, game_path=game_res_path, action_repeat=action_repeat, lives=l, **reward_kwargs) for l in env_lives], start_method='spawn')
     env = VecFrameStack(env, n_stack=frame_stack_size)
     env = VecMonitor(env, info_keywords=EPISODE_METRICS + EPISODE_TAGS)
+    atexit.register(stop_env_processes, env)
 
     # eval env — render only if a display is available
     has_display = os.environ.get('DISPLAY') is not None
@@ -175,6 +207,7 @@ def train(
     eval_env = SubprocVecEnv([lambda: TouhouGym(disable_render=not has_display, stage_num=stage_num, random_stage=random_stage, stages=eval_stages_list, fps_limit=60, unlock_fps=False, game_path=game_res_path, action_repeat=action_repeat, lives=eval_lives, **reward_kwargs) for _ in range(n_eval_envs)], start_method='spawn')
     eval_env = VecFrameStack(eval_env, n_stack=frame_stack_size)
     eval_env = VecMonitor(eval_env)
+    atexit.register(stop_env_processes, eval_env)
 
     # callbacks
     eval_callback = MetricsEvalCallback(

@@ -1,8 +1,10 @@
 import math
+import multiprocessing
 import os
 import subprocess
 import threading
 import time
+from queue import Empty, Full
 
 import textwrap
 from datetime import datetime
@@ -35,6 +37,9 @@ METRIC_LABELS = (
 )
 STAGE_HITS_PREFIX = 'rollout/ep_hits_mean_stage'
 ROW = 21
+STARTUP_CHECK = 4      # seconds the renderer watches a new ffmpeg before reporting the stream as started
+STARTUP_TIMEOUT = 90   # seconds to wait for the renderer process to report
+RESTART_DELAY = 10     # seconds before a stopped ffmpeg is started again
 
 EVAL_DELTA_LABELS = (
     ('eval/mean_ep_frames', 'frames to hit', True),
@@ -89,7 +94,9 @@ def delta_color(delta, higher_is_better):
     return (120, 220, 140) if improving else (240, 110, 110)
 
 
-class TwitchStream:
+class StreamRenderer:
+    """Composes the stream frames and feeds ffmpeg. Runs in its own process (see TwitchStream)."""
+
     def __init__(self, stream_key, title='touhou-ai', bitrate='2500k', total_steps=None, start_steps=0, eval_label='eval'):
         self.title = title
         self.eval_label = eval_label
@@ -109,18 +116,40 @@ class TwitchStream:
         self.rate_samples = []
         self.lock = threading.Lock()
         self.latest_game_frame = np.zeros((GAME_HEIGHT, GAME_WIDTH, 3), dtype=np.uint8)
-        self.process = subprocess.Popen([
+        self.stream_key = stream_key
+        self.bitrate = bitrate
+        self.restarts = 0
+        self.process = self._start_ffmpeg()
+        self.running = True
+        self.thread = threading.Thread(target=self._pump, daemon=True)
+        self.thread.start()
+        # ffmpeg only connects once frames arrive; a bad key or an unwritable file shows within seconds
+        time.sleep(STARTUP_CHECK)
+        if self.restarts or self.process.poll() is not None:
+            code = self.process.poll()
+            self.close()
+            raise RuntimeError(f'ffmpeg stopped right after starting (exit code {code}); its message is above')
+
+    def _start_ffmpeg(self):
+        key = self.stream_key
+        # 'file:<path>' records to a file instead of going live (for tests and benchmarks)
+        output = ['-y', key[5:]] if key.startswith('file:') else [f'rtmp://live.twitch.tv/app/{key}']
+        return subprocess.Popen([
             'ffmpeg', '-hide_banner', '-loglevel', 'error',
             '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{FRAME_WIDTH}x{GAME_HEIGHT}', '-r', str(FPS), '-i', '-',
             '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
             '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p',
-            '-g', str(FPS * 2), '-b:v', bitrate, '-minrate', bitrate, '-maxrate', bitrate, '-bufsize', '5000k',
+            '-g', str(FPS * 2), '-b:v', self.bitrate, '-minrate', self.bitrate, '-maxrate', self.bitrate, '-bufsize', '5000k',
             '-c:a', 'aac', '-b:a', '64k', '-shortest',
-            '-f', 'flv', f'rtmp://live.twitch.tv/app/{stream_key}',
+            '-f', 'flv', *output,
         ], stdin=subprocess.PIPE)
-        self.running = True
-        self.thread = threading.Thread(target=self._pump, daemon=True)
-        self.thread.start()
+
+    def _stop_ffmpeg(self):
+        try:
+            self.process.stdin.close()
+            self.process.wait(timeout=10)
+        except Exception:
+            self.process.kill()
 
     def update_metrics(self, metrics):
         with self.lock:
@@ -146,8 +175,8 @@ class TwitchStream:
         with self.lock:
             self.phase = phase
 
-    def set_progress(self, timesteps, steps_to_eval):
-        now = time.time()
+    def set_progress(self, timesteps, steps_to_eval, now=None):
+        now = now or time.time()
         with self.lock:
             self.rate_samples.append((now, timesteps))
             self.rate_samples = [(t, n) for t, n in self.rate_samples if now - t < 120]
@@ -279,16 +308,143 @@ class TwitchStream:
             frame = self._compose()
             try:
                 self.process.stdin.write(frame.tobytes())
-            except (BrokenPipeError, ValueError):
-                self.running = False
-                break
+            except (OSError, ValueError):
+                if not self.running:
+                    break
+                # ffmpeg is gone: Twitch dropped the connection (it also ends broadcasts after 48 hours)
+                self.restarts += 1
+                print(f'stream: ffmpeg stopped (exit code {self.process.poll()}), restarting in {RESTART_DELAY} s', flush=True)
+                self._stop_ffmpeg()
+                deadline = time.time() + RESTART_DELAY
+                while self.running and time.time() < deadline:
+                    time.sleep(0.5)
+                if self.running:
+                    self.process = self._start_ffmpeg()
+                continue
             time.sleep(max(0.0, interval - (time.time() - start)))
 
     def close(self):
         self.running = False
-        self.thread.join(timeout=2)
+        if self.thread is not threading.current_thread():
+            self.thread.join(timeout=5)
+        self._stop_ffmpeg()
+
+
+def _renderer_main(states, frames, ready, stream_key, kwargs, parent_pid):
+    try:
+        renderer = StreamRenderer(stream_key, **kwargs)
+    except Exception as e:
+        ready.put(f'{type(e).__name__}: {e}')
+        return
+    ready.put(None)
+
+    def watch_parent():
+        # the training process was killed: stop streaming instead of looping on the last frame
+        while os.getppid() == parent_pid:
+            time.sleep(1.0)
+        renderer.close()
+        os._exit(0)
+
+    def read_frames():
+        while True:
+            renderer.push_frame(frames.get())
+
+    threading.Thread(target=watch_parent, daemon=True).start()
+    threading.Thread(target=read_frames, daemon=True).start()
+    while True:
+        name, payload = states.get()
+        if name == 'close':
+            break
+        if name == 'start_steps':
+            renderer.start_steps = payload[0]
+        else:
+            getattr(renderer, name)(*payload)
+    renderer.close()
+
+
+class TwitchStream:
+    """The training side of the stream. Composing 30 frames a second in the training process competes
+    with the rollout for the GIL (measured on a 32-vCPU pod, 30 envs: about 350 steps/s with the renderer
+    in-process, 630 with it in its own process), so the renderer and ffmpeg run in their own process and
+    this class only queues the updates.
+
+    Game frames and state updates use separate queues: only the newest frames are kept (older ones are
+    dropped when the renderer is busy), and a backlog of frames cannot push out an eval result. Nothing
+    here blocks training, and a renderer that died is only reported: the run goes on without a stream.
+    """
+
+    def __init__(self, stream_key, title='touhou-ai', bitrate='2500k', total_steps=None, start_steps=0, eval_label='eval'):
+        self.metrics = {}  # read by MetricsEvalCallback
+        self._start_steps = start_steps
+        self._warned = False
+        ctx = multiprocessing.get_context('spawn')
+        self._states = ctx.Queue(maxsize=4096)
+        self._frames = ctx.Queue(maxsize=2)
+        ready = ctx.Queue()
+        for queue in (self._states, self._frames):
+            # never wait at interpreter exit for a renderer that stopped reading
+            queue.cancel_join_thread()
+        kwargs = dict(title=title, bitrate=bitrate, total_steps=total_steps, start_steps=start_steps, eval_label=eval_label)
+        self._process = ctx.Process(target=_renderer_main, name='twitch-stream', daemon=True,
+                                    args=(self._states, self._frames, ready, stream_key, kwargs, os.getpid()))
+        self._process.start()
+        # fail at the start, as when the renderer was in this process, not silently hours later
         try:
-            self.process.stdin.close()
-            self.process.wait(timeout=10)
-        except Exception:
-            self.process.kill()
+            error = ready.get(timeout=STARTUP_TIMEOUT)
+        except Empty:
+            error = 'no answer from the renderer process'
+        if error is not None:
+            self._process.terminate()
+            raise RuntimeError(f'the stream could not start: {error}')
+
+    def _put(self, queue, item):
+        if not self._process.is_alive():
+            if not self._warned:
+                self._warned = True
+                print(f'stream: the renderer process stopped (exit code {self._process.exitcode}); training continues without a stream', flush=True)
+            return
+        try:
+            queue.put_nowait(item)
+        except Full:
+            pass
+
+    def _send(self, name, *payload):
+        self._put(self._states, (name, payload))
+
+    @property
+    def start_steps(self):
+        return self._start_steps
+
+    @start_steps.setter
+    def start_steps(self, value):
+        self._start_steps = value
+        self._send('start_steps', value)
+
+    def update_metrics(self, metrics):
+        self.metrics.update(metrics)
+        self._send('update_metrics', dict(metrics))
+
+    def set_status(self, status):
+        self._send('set_status', status)
+
+    def record_eval(self, metrics):
+        self._send('record_eval', dict(metrics))
+
+    def set_phase(self, phase):
+        self._send('set_phase', phase)
+
+    def set_progress(self, timesteps, steps_to_eval):
+        self._send('set_progress', timesteps, steps_to_eval, time.time())
+
+    def push_frame(self, game_frame):
+        self._put(self._frames, game_frame)
+
+    def close(self):
+        if self._process.is_alive():
+            try:
+                self._states.put(('close', ()), timeout=5)
+            except Full:
+                pass
+            self._process.join(timeout=20)
+        if self._process.is_alive():
+            self._process.terminate()

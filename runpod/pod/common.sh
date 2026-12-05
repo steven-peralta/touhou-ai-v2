@@ -59,11 +59,16 @@ load_settings() {
 
 # Copy new or changed files under $1 to $2 (sequential whole-file writes; the volume cannot rename).
 copy_tree() {
-    local src=$1 dst=$2
+    local src=$1 dst=$2 out
     [ -d "$src" ] || return 0
     mkdir -p "$dst"
-    rsync -rW --inplace --size-only --no-perms --no-owner --no-group --omit-dir-times "$src"/ "$dst"/ 2>&1 \
-        | grep -v -E '^$|failed to set times' || true
+    out=$(rsync -rW --inplace --size-only --no-perms --no-owner --no-group --omit-dir-times "$src"/ "$dst"/ 2>&1) || true
+    # the volume has no permission bits or settable times; rsync complains about each file and then
+    # sums up with "some files/attrs were not transferred". Only report when something else went wrong.
+    out=$(grep -v -E '^$|failed to set (times|permissions)' <<<"$out" || true)
+    if [ -n "$(grep -v 'some files/attrs were not transferred' <<<"$out" || true)" ]; then
+        log "copying $src to $dst: $out"
+    fi
 }
 
 sync_up() {
@@ -76,15 +81,16 @@ sync_up() {
     cp -f "$LOCAL"/logs/*.log "$VOL/logs/" 2>/dev/null || true
 }
 
+# (both: find fails while a directory does not exist yet, which must not trip set -e in the callers)
 # The checkpoint with the most steps, on local disk or on the volume (touhou-ai_<steps>_steps.zip).
 latest_checkpoint() {
     find "$LOCAL/train/checkpoints" "$VOL/train/checkpoints" -name 'touhou-ai_*_steps.zip' 2>/dev/null \
-        | awk -F'touhou-ai_|_steps.zip' '{print $(NF-1), $0}' | sort -n | tail -1 | cut -d' ' -f2-
+        | awk -F'touhou-ai_|_steps.zip' '{print $(NF-1), $0}' | sort -n | tail -1 | cut -d' ' -f2- || true
 }
 
 latest_pretrained() {
     find "$LOCAL/train/pretrained" "$VOL/train/pretrained" -name 'pretrain-*.zip' 2>/dev/null \
-        | awk -F/ '{print $NF, $0}' | sort | tail -1 | cut -d' ' -f2-
+        | awk -F/ '{print $NF, $0}' | sort | tail -1 | cut -d' ' -f2- || true
 }
 
 # Stop this pod through Runpod's API (pods get a pod-scoped RUNPOD_API_KEY and RUNPOD_POD_ID).

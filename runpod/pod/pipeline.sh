@@ -50,7 +50,7 @@ step_check() {
     touch "$STATE/check.done"
 }
 
-demo_count() { find "$1" -maxdepth 1 -name '*.npz' 2>/dev/null | wc -l; }
+demo_count() { { find "$1" -maxdepth 1 -name '*.npz' 2>/dev/null || true; } | wc -l; }
 
 step_demos() {
     need_game
@@ -120,10 +120,17 @@ step_bench() {
     need_game
     local n updates=${BENCH_UPDATES:-3} load
     n=$(n_envs); load=$(latest_checkpoint); [ -z "$load" ] && load=$(latest_pretrained)
-    log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE}"
+    # BENCH_STREAM=1 includes the stream's cost, recording to a file: a benchmark never goes live
+    local stream_args=""
+    if [ "${BENCH_STREAM:-0}" = 1 ]; then
+        stream_args="--stream --headless"
+        mkdir -p "$LOCAL/bench"
+        export STREAM_KEY="file:$LOCAL/bench/stream.flv"
+    fi
+    log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE} $stream_args"
     # shellcheck disable=SC2086
     WANDB_MODE=offline "$PY" src/main.py --train ${load:+--load "$load"} --device "${BENCH_DEVICE:-$DEVICE}" --n-envs "$n" \
-        $TRAIN_ARGS --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
+        $TRAIN_ARGS $stream_args --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
         --game-res-path "$VOL/data/game" -o "$LOCAL/bench/" 2>&1 | grep -E --line-buffered 'fps|total_timesteps|time_elapsed|Error|error' || true
 }
 
