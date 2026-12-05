@@ -120,8 +120,13 @@ step_bench() {
     need_game
     local n updates=${BENCH_UPDATES:-3} load
     n=$(n_envs); load=$(latest_checkpoint); [ -z "$load" ] && load=$(latest_pretrained)
+    # BENCH_STREAM=1 includes the stream's cost, recording to a file: a benchmark never goes live
     local stream_args=""
-    [ "${BENCH_STREAM:-0}" = 1 ] && stream_args="--stream --headless"
+    if [ "${BENCH_STREAM:-0}" = 1 ]; then
+        stream_args="--stream --headless"
+        mkdir -p "$LOCAL/bench"
+        export STREAM_KEY="file:$LOCAL/bench/stream.flv"
+    fi
     log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE} $stream_args"
     # shellcheck disable=SC2086
     WANDB_MODE=offline "$PY" src/main.py --train ${load:+--load "$load"} --device "${BENCH_DEVICE:-$DEVICE}" --n-envs "$n" \

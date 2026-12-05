@@ -59,11 +59,16 @@ load_settings() {
 
 # Copy new or changed files under $1 to $2 (sequential whole-file writes; the volume cannot rename).
 copy_tree() {
-    local src=$1 dst=$2
+    local src=$1 dst=$2 out
     [ -d "$src" ] || return 0
     mkdir -p "$dst"
-    rsync -rW --inplace --size-only --no-perms --no-owner --no-group --omit-dir-times "$src"/ "$dst"/ 2>&1 \
-        | grep -v -E '^$|failed to set (times|permissions)|some files/attrs were not transferred' || true
+    out=$(rsync -rW --inplace --size-only --no-perms --no-owner --no-group --omit-dir-times "$src"/ "$dst"/ 2>&1) || true
+    # the volume has no permission bits or settable times; rsync complains about each file and then
+    # sums up with "some files/attrs were not transferred". Only report when something else went wrong.
+    out=$(grep -v -E '^$|failed to set (times|permissions)' <<<"$out" || true)
+    if [ -n "$(grep -v 'some files/attrs were not transferred' <<<"$out" || true)" ]; then
+        log "copying $src to $dst: $out"
+    fi
 }
 
 sync_up() {

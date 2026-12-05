@@ -67,7 +67,7 @@ Jobs (`rp.py start <job>`), each skipping what is already done:
 | `demos` | `src/replay_demos.py`, unless the volume already has the 43 demo episodes |
 | `pretrain` | behaviour cloning on the demos, unless a pretrained model exists |
 | `train` | PPO from the newest checkpoint, else from the newest pretrained model |
-| `bench` | 3 PPO updates without wandb, to measure steps/s (on the pod: `BENCH_DEVICE=cpu`, `BENCH_UPDATES=2`, `BENCH_STREAM=1` with `STREAM_KEY=file:/root/bench.flv` to include the stream without going live) |
+| `bench` | 3 PPO updates without wandb, to measure steps/s (on the pod: `BENCH_DEVICE=cpu`, `BENCH_UPDATES=2`, `BENCH_STREAM=1` to include the stream, recorded to a file instead of going live) |
 
 The settings are in `runpod/train.env` (the PPO flags of the stopped Mac run, `N_ENVS`, `DEVICE`,
 `STREAM`, ...). Override one on the volume without a commit: `rp.py start --set DEVICE=cpu`.
