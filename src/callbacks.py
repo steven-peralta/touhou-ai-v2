@@ -123,7 +123,8 @@ class MetricsEvalCallback(EvalCallback):
                     self.stream.push_frame(np.ascontiguousarray(frame[..., :3]))
             else:
                 self._eval_episode += 1
-                self.stream.set_status(f'eval stage {self._eval_stage()}: episode {self._eval_episode}/{self.n_eval_episodes} done, {locals_["info"].get("hits", "?")} hits')
+                # the phase line already names the stage; keep this within the panel's 34 characters
+                self.stream.set_status(f'episode {self._eval_episode}/{self.n_eval_episodes} done: {locals_["info"].get("hits", "?")} hits')
         if not locals_['done']:
             return
         info = locals_['info']
@@ -148,4 +149,7 @@ class MetricsEvalCallback(EvalCallback):
         continue_training = super()._on_step()
         if self.stream is not None and self.eval_freq > 0 and self.n_calls % self.eval_freq == 0:
             self.stream.record_eval({k: v for k, v in self.stream.metrics.items() if k.startswith('eval/')})
+            # evals run inside a rollout: the rollout continues afterwards
+            self.stream.set_phase('collecting rollout')
+            self.stream.set_status(f'last eval at {self.model.num_timesteps:,} steps')
         return continue_training

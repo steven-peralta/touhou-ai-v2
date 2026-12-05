@@ -167,10 +167,11 @@ def train(
 
     # eval env — render only if a display is available
     has_display = os.environ.get('DISPLAY') is not None
-    stream = TwitchStream(stream_key, title=run_name, total_steps=total_steps) if stream_key else None
+    eval_stages_list = eval_stages or train_stages
+    eval_label = f"eval (stage{'s' if eval_stages_list and len(eval_stages_list) > 1 else ''} {','.join(map(str, eval_stages_list or [stage_num]))})"
+    stream = TwitchStream(stream_key, title=run_name, total_steps=total_steps, eval_label=eval_label) if stream_key else None
     if stream is not None and not has_display:
         raise ValueError("Streaming needs a display for the eval env; pass --headless or set DISPLAY")
-    eval_stages_list = eval_stages or train_stages
     eval_env = SubprocVecEnv([lambda: TouhouGym(disable_render=not has_display, stage_num=stage_num, random_stage=random_stage, stages=eval_stages_list, fps_limit=60, unlock_fps=False, game_path=game_res_path, action_repeat=action_repeat, lives=eval_lives, **reward_kwargs) for _ in range(n_eval_envs)], start_method='spawn')
     eval_env = VecFrameStack(eval_env, n_stack=frame_stack_size)
     eval_env = VecMonitor(eval_env)
