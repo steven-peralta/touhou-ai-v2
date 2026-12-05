@@ -79,5 +79,31 @@ loaded model's `verbose=0`), so a quiet job log is normal: watch wandb, or the n
 `rp.py status`. Measured on a secure RTX 3090 pod (32 vCPUs, 30 envs, CUDA, streaming on): about
 630 steps/s; pretraining one epoch takes 21 minutes.
 
+### More than one run
+
+`rp.py --name <run> ...` works on a second pod with its own checkpoints, logs and settings under
+`runs/<run>/` on the volume; the game data, replays and demo sets in `data/` are shared. Its wandb
+runs are grouped and tagged with the name. The settings that make a run differ:
+
+| setting | does |
+|---|---|
+| `DEMOS`, `DEMO_ARGS` | the demo set (`data/demos/$DEMOS`) and how to make it from the replays, e.g. `DEMOS=reimu-a` with `DEMO_ARGS=--shots ReimuA` |
+| `INIT_MODEL` | a run without a checkpoint starts from this model (a path under the volume root) instead of pretraining |
+| `IMITATION=1`, `IMITATION_ARGS` | PPO keeps imitating the demo set: every minibatch adds `coef x NLL` of the human actions to the PPO loss, the weight falling linearly to zero (`src/imitation.py`). wandb gets `imitation/coef`, `imitation/nll` and, on held-out demo windows, `imitation/val_nll`, `val_acc_direction`, `val_acc_focus` |
+| `RUN_NOTES` | free text for the notes of the wandb run; a run with the imitation term adds its own description |
+
+The run of 2026-12-05 that continues the Reimu A pretrained model with the imitation term:
+
+```bash
+python runpod/rp.py --name reimu-a-imitation up
+python runpod/rp.py --name reimu-a-imitation push
+python runpod/rp.py --name reimu-a-imitation start train --set DEMOS=reimu-a --set "DEMO_ARGS=--shots ReimuA" \
+    --set STREAM=0 --set N_ENVS=30 --set IMITATION=1 \
+    --set INIT_MODEL=runs/reimu-a/train/pretrained/pretrain-2026-12-05_07-10-56.zip
+```
+
+The imitation term holds its demos in memory (12 KB a step, so `--imitation-max-steps 3000000` is
+37 GB and takes about 9 minutes to load at every start) and adds about 20 s to an update.
+
 Uploading data: `rp.py push --data` sends `res/game` and `res/replays/th06`; `--demos` sends
 `demos/replays` (929 MB, or let the `demos` job regenerate them from the replays).
