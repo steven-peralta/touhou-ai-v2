@@ -155,10 +155,10 @@ step_train() {
     export WANDB_RUN_GROUP=${TOUHOU_RUN:-main} WANDB_TAGS=${TOUHOU_RUN:-main}
     # free text for the wandb run's notes (what the run is for); the code adds its own description
     if [ -n "${RUN_NOTES:-}" ]; then export WANDB_NOTES=$RUN_NOTES; fi
-    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${EVAL_ARGS:-} ${LR_ARGS:-} ${stream_args} ${imitation_args}"
+    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${EVAL_ARGS:-} ${LR_ARGS:-} ${REWARD_ARGS:-} ${stream_args} ${imitation_args}"
     # shellcheck disable=SC2086
     "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS ${EVAL_ARGS:-} \
-        ${LR_ARGS:-} $stream_args $imitation_args --game-res-path "$GAME" -o "$LOCAL/train/"
+        ${LR_ARGS:-} ${REWARD_ARGS:-} $stream_args $imitation_args --game-res-path "$GAME" -o "$LOCAL/train/"
     sync_up
     touch "$STATE/train.done"
 }
