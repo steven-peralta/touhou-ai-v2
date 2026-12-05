@@ -76,15 +76,16 @@ sync_up() {
     cp -f "$LOCAL"/logs/*.log "$VOL/logs/" 2>/dev/null || true
 }
 
+# (both: find fails while a directory does not exist yet, which must not trip set -e in the callers)
 # The checkpoint with the most steps, on local disk or on the volume (touhou-ai_<steps>_steps.zip).
 latest_checkpoint() {
     find "$LOCAL/train/checkpoints" "$VOL/train/checkpoints" -name 'touhou-ai_*_steps.zip' 2>/dev/null \
-        | awk -F'touhou-ai_|_steps.zip' '{print $(NF-1), $0}' | sort -n | tail -1 | cut -d' ' -f2-
+        | awk -F'touhou-ai_|_steps.zip' '{print $(NF-1), $0}' | sort -n | tail -1 | cut -d' ' -f2- || true
 }
 
 latest_pretrained() {
     find "$LOCAL/train/pretrained" "$VOL/train/pretrained" -name 'pretrain-*.zip' 2>/dev/null \
-        | awk -F/ '{print $NF, $0}' | sort | tail -1 | cut -d' ' -f2-
+        | awk -F/ '{print $NF, $0}' | sort | tail -1 | cut -d' ' -f2- || true
 }
 
 # Stop this pod through Runpod's API (pods get a pod-scoped RUNPOD_API_KEY and RUNPOD_POD_ID).

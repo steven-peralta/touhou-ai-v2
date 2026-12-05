@@ -50,7 +50,7 @@ step_check() {
     touch "$STATE/check.done"
 }
 
-demo_count() { find "$1" -maxdepth 1 -name '*.npz' 2>/dev/null | wc -l; }
+demo_count() { { find "$1" -maxdepth 1 -name '*.npz' 2>/dev/null || true; } | wc -l; }
 
 step_demos() {
     need_game
