@@ -287,3 +287,10 @@ def train(
         if stream is not None:
             stream.close()
         run.finish()
+        # Close the env processes ourselves. Left to interpreter exit they get SIGTERM, which an env with
+        # a window (SDL turns SIGTERM into a quit event nobody reads) ignores, and the exit hangs joining it.
+        for vec_env in (eval_env, env):
+            try:
+                vec_env.close()
+            except Exception as e:
+                print(f"closing envs: {e}")

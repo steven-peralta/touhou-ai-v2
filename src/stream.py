@@ -1,8 +1,10 @@
 import math
+import multiprocessing
 import os
 import subprocess
 import threading
 import time
+from queue import Empty, Full
 
 import textwrap
 from datetime import datetime
@@ -89,7 +91,9 @@ def delta_color(delta, higher_is_better):
     return (120, 220, 140) if improving else (240, 110, 110)
 
 
-class TwitchStream:
+class StreamRenderer:
+    """Composes the stream frames and feeds ffmpeg. Runs in its own process (see TwitchStream)."""
+
     def __init__(self, stream_key, title='touhou-ai', bitrate='2500k', total_steps=None, start_steps=0, eval_label='eval'):
         self.title = title
         self.eval_label = eval_label
@@ -116,7 +120,8 @@ class TwitchStream:
             '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p',
             '-g', str(FPS * 2), '-b:v', bitrate, '-minrate', bitrate, '-maxrate', bitrate, '-bufsize', '5000k',
             '-c:a', 'aac', '-b:a', '64k', '-shortest',
-            '-f', 'flv', f'rtmp://live.twitch.tv/app/{stream_key}',
+            # 'file:<path>' records to a file instead of going live (for tests)
+            '-f', 'flv', stream_key[5:] if stream_key.startswith('file:') else f'rtmp://live.twitch.tv/app/{stream_key}',
         ], stdin=subprocess.PIPE)
         self.running = True
         self.thread = threading.Thread(target=self._pump, daemon=True)
@@ -146,8 +151,8 @@ class TwitchStream:
         with self.lock:
             self.phase = phase
 
-    def set_progress(self, timesteps, steps_to_eval):
-        now = time.time()
+    def set_progress(self, timesteps, steps_to_eval, now=None):
+        now = now or time.time()
         with self.lock:
             self.rate_samples.append((now, timesteps))
             self.rate_samples = [(t, n) for t, n in self.rate_samples if now - t < 120]
@@ -292,3 +297,81 @@ class TwitchStream:
             self.process.wait(timeout=10)
         except Exception:
             self.process.kill()
+
+
+def _renderer_main(queue, stream_key, kwargs, parent_pid):
+    renderer = StreamRenderer(stream_key, **kwargs)
+    while renderer.running:
+        try:
+            name, payload = queue.get(timeout=1.0)
+        except Empty:
+            if os.getppid() != parent_pid:  # the training process is gone
+                break
+            continue
+        if name == 'close':
+            break
+        if name == 'start_steps':
+            renderer.start_steps = payload[0]
+        else:
+            getattr(renderer, name)(*payload)
+    renderer.close()
+
+
+class TwitchStream:
+    """The training side of the stream. Composing 30 frames a second in the training process competes
+    with the rollout for the GIL (measured on a 32-vCPU pod, 30 envs: about 350 steps/s with the renderer
+    in-process, 630 with it in its own process), so the renderer and ffmpeg run in their own process and
+    this class only queues the updates (dropping them if the renderer falls behind)."""
+
+    def __init__(self, stream_key, title='touhou-ai', bitrate='2500k', total_steps=None, start_steps=0, eval_label='eval'):
+        self.metrics = {}  # read by MetricsEvalCallback
+        self._start_steps = start_steps
+        ctx = multiprocessing.get_context('spawn')
+        self._queue = ctx.Queue(maxsize=512)
+        kwargs = dict(title=title, bitrate=bitrate, total_steps=total_steps, start_steps=start_steps, eval_label=eval_label)
+        self._process = ctx.Process(target=_renderer_main, args=(self._queue, stream_key, kwargs, os.getpid()),
+                                    name='twitch-stream', daemon=True)
+        self._process.start()
+
+    def _send(self, name, *payload):
+        try:
+            self._queue.put_nowait((name, payload))
+        except Full:
+            pass
+
+    @property
+    def start_steps(self):
+        return self._start_steps
+
+    @start_steps.setter
+    def start_steps(self, value):
+        self._start_steps = value
+        self._send('start_steps', value)
+
+    def update_metrics(self, metrics):
+        self.metrics.update(metrics)
+        self._send('update_metrics', dict(metrics))
+
+    def set_status(self, status):
+        self._send('set_status', status)
+
+    def record_eval(self, metrics):
+        self._send('record_eval', dict(metrics))
+
+    def set_phase(self, phase):
+        self._send('set_phase', phase)
+
+    def set_progress(self, timesteps, steps_to_eval):
+        self._send('set_progress', timesteps, steps_to_eval, time.time())
+
+    def push_frame(self, game_frame):
+        self._send('push_frame', game_frame)
+
+    def close(self):
+        try:
+            self._queue.put(('close', ()), timeout=5)
+        except Full:
+            pass
+        self._process.join(timeout=15)
+        if self._process.is_alive():
+            self._process.terminate()

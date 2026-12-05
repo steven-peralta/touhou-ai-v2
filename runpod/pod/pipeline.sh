@@ -120,10 +120,12 @@ step_bench() {
     need_game
     local n updates=${BENCH_UPDATES:-3} load
     n=$(n_envs); load=$(latest_checkpoint); [ -z "$load" ] && load=$(latest_pretrained)
-    log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE}"
+    local stream_args=""
+    [ "${BENCH_STREAM:-0}" = 1 ] && stream_args="--stream --headless"
+    log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE} $stream_args"
     # shellcheck disable=SC2086
     WANDB_MODE=offline "$PY" src/main.py --train ${load:+--load "$load"} --device "${BENCH_DEVICE:-$DEVICE}" --n-envs "$n" \
-        $TRAIN_ARGS --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
+        $TRAIN_ARGS $stream_args --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
         --game-res-path "$VOL/data/game" -o "$LOCAL/bench/" 2>&1 | grep -E --line-buffered 'fps|total_timesteps|time_elapsed|Error|error' || true
 }
 
