@@ -95,6 +95,10 @@ python src/main.py --pretrain-only --pretrain-demos demos/replays --pretrain-epo
 ```
 Behavior-clones the demos into a new model (or the one given with `--load`) and saves it to `<output>/pretrained/pretrain-<time>.zip`, without starting PPO or wandb. Continue from it with `--train --load <zip>`, or look at it with `--reward-report` or `--record-video`. One epoch visits every 32-step window of the demos, so each step is seen 32 times per epoch; on the first run validation loss rose after the first epoch. A progress line is printed every minute.
 
+## Runpod
+
+`runpod/rp.py` starts, watches and stops training on Runpod pods (any data center, one global volume for data and checkpoints, resume after restarts). See [runpod/README.md](runpod/README.md).
+
 ## Docker
 
 The image is built by GitHub Actions on every push to `main` and pushed to `k9rosie/touhou-ai:latest` and `k9rosie/touhou-ai:<commit>`. It has CUDA support and expects a single volume mounted at `/workspace`:
