@@ -1,6 +1,7 @@
 import argparse
 import multiprocessing
 import os
+import signal
 from pyvirtualdisplay import Display
 
 from eval import eval_model
@@ -254,4 +255,8 @@ def main():
         )
 
 if __name__ == '__main__':
+    # Started in the background by a shell (nohup, a supervisor script), a process inherits an ignored
+    # SIGINT and Python then never raises KeyboardInterrupt. Take it back, so that an interrupt ends the
+    # run through its normal clean-up (stream, wandb, env processes).
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     main()

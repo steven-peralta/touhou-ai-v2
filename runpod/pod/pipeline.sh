@@ -127,6 +127,8 @@ step_train() {
     # Twitch: the eval env draws into a virtual display (Xvfb, --headless) and runs at 60 fps
     local stream_args=""
     case "${STREAM_KEY:-}" in ''|'{{'*) ;; *) [ "${STREAM:-1}" = 1 ] && stream_args="--stream --headless" ;; esac
+    # resumed runs are new wandb runs; the group keeps the pieces of one run (pod name) together
+    export WANDB_RUN_GROUP=${TOUHOU_RUN:-main} WANDB_TAGS=${TOUHOU_RUN:-main}
     log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args}"
     # shellcheck disable=SC2086
     "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS $stream_args \

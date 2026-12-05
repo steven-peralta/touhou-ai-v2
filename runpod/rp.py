@@ -456,8 +456,8 @@ touch {RUN}/state/paused {RUN}/state/stop-requested
 free() {{ flock -n /tmp/touhou-supervisor.lock true; }}
 # [s]rc: the pattern must not match this shell's own command line
 pkill -INT -f '[s]rc/(main|replay_demos|replay_check).py' || true
-for i in $(seq 90); do free && break; sleep 2; done
-free || {{ echo "  still running after 3 min, killing"; pkill -KILL -f '[s]rc/(main|replay_demos|replay_check).py' || true; }}
+for i in $(seq 60); do free && break; sleep 2; done
+free || {{ echo "  still running after 2 min, killing"; pkill -KILL -f '[s]rc/(main|replay_demos|replay_check).py' || true; }}
 # the supervisor copies the checkpoints to the volume before it lets go of the lock
 for i in $(seq 150); do free && break; sleep 2; done
 free || echo "  the supervisor is still running"
