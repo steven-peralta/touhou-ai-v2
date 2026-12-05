@@ -32,7 +32,7 @@ NAME = os.getenv('TOUHOU_POD_NAME', 'touhou-ai')        # pod name, also the vol
 VOLUME_PATH = '/workspace'                               # where the global volume is mounted
 VOL = f'{VOLUME_PATH}/touhou-ai'                         # our directory on it (runpod/pod/common.sh)
 IMAGE = 'runpod/base:2.1.1-ubuntu2404'                   # Ubuntu 24.04, Python 3.12, sshd; torch comes from pip
-WANDB_SECRET = 'wandb_api_key'
+WANDB_SECRET = 'touhou_ai_wandb_key'  # names are case-insensitive; WANDB_API_KEY may be taken
 
 # GPUs worth renting for this job, tried cheapest first. The policy is small: any of these finishes a
 # PPO update quickly, so what matters is price and enough vCPUs for the env processes.
@@ -159,16 +159,16 @@ def cmd_setup(args):
         vol = api('POST', '/global-volumes', {'name': NAME})
         print(f'global volume {NAME}: {vol["id"]} (created)')
 
-    secrets = {s['name']: s for s in paged('/account/secrets', 'secrets')}
+    secrets = {s['name'].lower(): s for s in paged('/account/secrets', 'secrets')}
     key = os.getenv('WANDB_API_KEY')
-    if WANDB_SECRET in secrets and not args.wandb:
+    if WANDB_SECRET.lower() in secrets and not args.wandb:
         print(f'secret {WANDB_SECRET}: exists (rp.py setup --wandb to replace it)')
     else:
         key = key or getpass.getpass('wandb API key: ').strip()
         if not key:
             die('no wandb key given')
-        if WANDB_SECRET in secrets:
-            api('PATCH', f'/account/secrets/{secrets[WANDB_SECRET]["id"]}', {'value': key})
+        if WANDB_SECRET.lower() in secrets:
+            api('PATCH', f'/account/secrets/{secrets[WANDB_SECRET.lower()]["id"]}', {'value': key})
             print(f'secret {WANDB_SECRET}: replaced')
         else:
             api('POST', '/account/secrets', {'name': WANDB_SECRET, 'value': key,
@@ -236,7 +236,19 @@ def pod_body(args, gpu, cloud, vol):
     return body
 
 
+def container_errors(pod_id):
+    """'error creating container' lines from the pod's system log (the API still says RUNNING)."""
+    try:
+        req = urllib.request.Request(f'{API}/pods/{pod_id}/logs', headers={'Authorization': f'Bearer {api_key()}'})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            text = r.read(200_000).decode(errors='replace')
+    except Exception:
+        return []
+    return re.findall(r'error creating container: ([^"]+)', text)
+
+
 def wait_running(pod_id, timeout=900):
+    """Wait for SSH; returns the pod, or None after terminating a pod whose container cannot start."""
     t0, last = time.time(), None
     while time.time() - t0 < timeout:
         pod = api('GET', f'/pods/{pod_id}')
@@ -248,6 +260,11 @@ def wait_running(pod_id, timeout=900):
             return pod
         if status in ('EXITED', 'ERROR', 'TERMINATED'):
             die(f'pod went {status}')
+        errors = container_errors(pod_id) if time.time() - t0 > 60 else []
+        if len(errors) >= 3:
+            print(f'  container cannot start: {errors[-1]}; terminating the pod')
+            api('POST', f'/pods/{pod_id}/action', {'action': 'terminate'})
+            return None
         time.sleep(10)
     die('pod did not come up in time')
 
@@ -274,7 +291,7 @@ def cmd_up(args):
     if not cands:
         die('no GPU type matches; see `rp.py gpus`, --max-price, --cloud')
     for price, gpu, cloud, avail in cands:
-        print(f'trying {gpu} ({cloud}, ${price:.2f}/h, availability {avail})')
+        print(f'trying {gpu} ({cloud}, ${price:.2f}/h, availability {avail})', flush=True)
         try:
             pod = api('POST', '/pods', pod_body(args, gpu, cloud, vol))
         except ApiError as e:
@@ -289,8 +306,10 @@ def cmd_up(args):
             if e.status == 402:
                 die('insufficient balance')
             raise
-        print(f'created pod {pod["id"]}')
+        print(f'created pod {pod["id"]}', flush=True)
         pod = wait_running(pod['id'])
+        if pod is None:
+            continue
         print(describe(pod))
         return pod
     die('no candidate could be placed (every one returned an error, see above)')
@@ -481,7 +500,9 @@ def main():
 
     def placement(sp):
         sp.add_argument('--gpu', action='append', help='GPU type id to try (repeatable; default: the GPUS list)')
-        sp.add_argument('--cloud', default='ALL', choices=['ALL', 'SECURE', 'COMMUNITY'])
+        # community hosts accept a global volume at create time but cannot mount it
+        # ("failed to mount volumes: not available on this machine"), so secure only by default
+        sp.add_argument('--cloud', default='SECURE', choices=['ALL', 'SECURE', 'COMMUNITY'])
         sp.add_argument('--max-price', type=float, default=float(os.getenv('RP_MAX_PRICE', '1.2')), help='USD per hour')
         sp.add_argument('--min-vcpu', type=int, default=int(os.getenv('RP_MIN_VCPU', '16')), help='vCPUs (env processes)')
         sp.add_argument('--min-ram', type=int, default=int(os.getenv('RP_MIN_RAM', '60')), help='GB of system RAM')
