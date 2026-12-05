@@ -435,7 +435,9 @@ def cmd_start(args, pod=None):
         if not re.match(r'^[A-Z_][A-Z0-9_]*=', kv):
             die(f'--set takes KEY=VALUE, got {kv!r}')
         key, value = kv.split('=', 1)
-        sets += f'sed -i "/^{key}=/d" {RUN}/state/overrides.env 2>/dev/null; echo {shlex.quote(key + "=" + shlex.quote(value))} >> {RUN}/state/overrides.env\n'
+        # rewrite the file whole: the volume has no rename, which sed -i needs
+        sets += (f'kept=$(grep -v "^{key}=" {RUN}/state/overrides.env 2>/dev/null || true)\n'
+                 f'{{ [ -z "$kept" ] || printf "%s\\n" "$kept"; echo {shlex.quote(key + "=" + shlex.quote(value))}; }} > {RUN}/state/overrides.env\n')
     job = args.job or ''
     remote(pod, f'''set -e
 mkdir -p {RUN}/state
