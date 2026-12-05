@@ -4,6 +4,7 @@
 // graphics backend that draws nothing. Input comes from th06_step's argument instead of
 // the keyboard. Exposed as a plain C API for Python (ctypes).
 
+#include <cstdlib>
 #include <SDL2/SDL.h>
 #include <cmath>
 #include <cstdio>
@@ -37,6 +38,7 @@ bool g_HeadlessAutostart = false;
 std::string g_HeadlessBaseDir;
 int g_HeadlessSeed = -1;
 int g_HeadlessItemsCollected = 0;
+extern bool g_HeadlessExiting;  // Chain.cpp
 
 u16 HeadlessReadDevices(void);
 
@@ -96,6 +98,8 @@ extern "C" int th06_init(const char *game_dir, int render)
     {
         g_HeadlessBaseDir.pop_back();
     }
+    // Registered after the library's statics were constructed, so it runs before their destructors.
+    std::atexit([] { g_HeadlessExiting = true; });
     SDL_Init(SDL_INIT_TIMER);
     if (g_Supervisor.LoadConfig(TH_CONFIG_FILE) != ZUN_SUCCESS)
     {
