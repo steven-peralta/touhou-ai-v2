@@ -87,7 +87,7 @@ step_demos() {
             --out "$local_demos" -j "$JOBS" $DEMO_ARGS > "$LOCAL/logs/replay_demos-$DEMOS.txt" 2>&1
         set -e
         tail -1 "$LOCAL/logs/replay_demos-$DEMOS.txt"
-        grep ERROR "$LOCAL/logs/replay_demos-$DEMOS.txt" | cut -c1-200 | while read -r line; do log "demos: $line"; done
+        grep ERROR "$LOCAL/logs/replay_demos-$DEMOS.txt" | cut -c1-200 | while read -r line; do log "demos: $line"; done || true
         cp -f "$LOCAL/logs/replay_demos-$DEMOS.txt" "$STATE/" 2>/dev/null || true
         if [ "$(demo_count "$local_demos")" -eq 0 ]; then
             log "demos: no episodes converted"; exit 1
