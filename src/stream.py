@@ -22,13 +22,19 @@ FONT_CANDIDATES = (
     '/System/Library/Fonts/Monaco.ttf',
 )
 
+# (key, label, transform); train/entropy_loss is SB3's negative entropy
 METRIC_LABELS = (
-    ('time/total_timesteps', 'steps'),
-    ('rollout/ep_hits_mean', 'train hits'),
-    ('rollout/ep_rew_mean', 'train reward'),
-    ('rollout/ep_frames_mean', 'train frames'),
-    ('time/fps', 'fps'),
+    ('time/total_timesteps', 'steps', None),
+    ('time/fps', 'fps', None),
+    ('rollout/ep_rew_mean', 'train reward', None),
+    ('rollout/ep_hits_mean', 'train hits', None),
+    ('rollout/ep_bombs_mean', 'bombs / episode', None),
+    ('train/entropy_loss', 'entropy', lambda v: -v),
+    ('train/approx_kl', 'approx kl', None),
+    ('train/explained_variance', 'explained var', None),
 )
+STAGE_HITS_PREFIX = 'rollout/ep_hits_mean_stage'
+ROW = 21
 
 EVAL_DELTA_LABELS = (
     ('eval/mean_ep_frames', 'frames to hit', True),
@@ -84,8 +90,9 @@ def delta_color(delta, higher_is_better):
 
 
 class TwitchStream:
-    def __init__(self, stream_key, title='touhou-ai', bitrate='2500k', total_steps=None, start_steps=0):
+    def __init__(self, stream_key, title='touhou-ai', bitrate='2500k', total_steps=None, start_steps=0, eval_label='eval'):
         self.title = title
+        self.eval_label = eval_label
         self.total_steps = total_steps
         self.start_steps = start_steps
         self.started_at = datetime.now()
@@ -95,8 +102,9 @@ class TwitchStream:
         self.metrics = {}
         self.eval_history = []
         self.best_eval = {}
-        self.status = 'starting'
+        self.status = 'waiting for the first eval'
         self.phase = 'starting'
+        self.has_game_frame = False
         self.progress = None
         self.rate_samples = []
         self.lock = threading.Lock()
@@ -171,6 +179,7 @@ class TwitchStream:
     def push_frame(self, game_frame):
         with self.lock:
             self.latest_game_frame = game_frame
+            self.has_game_frame = True
 
     def _compose(self):
         with self.lock:
@@ -183,9 +192,15 @@ class TwitchStream:
             history = list(self.eval_history)
             best = dict(self.best_eval)
             completion = self._completion_eta()
+            has_game_frame = self.has_game_frame
         canvas = Image.new('RGB', (FRAME_WIDTH, GAME_HEIGHT), (16, 16, 24))
         canvas.paste(Image.fromarray(game), (0, 0))
         draw = ImageDraw.Draw(canvas)
+        if not has_game_frame:
+            # nothing is drawn until the eval env plays; say so instead of showing a black screen
+            message = f'gameplay appears here\nduring each {self.eval_label}'
+            draw.multiline_text((GAME_WIDTH // 2, GAME_HEIGHT // 2), message, font=self.font, fill=(150, 150, 170),
+                                anchor='mm', align='center', spacing=8)
         x = GAME_WIDTH + 16
         draw.text((x, 12), self.title, font=self.font, fill=(240, 240, 240))
         draw.text((x, 38), phase, font=self.small_font, fill=(255, 210, 120))
@@ -210,7 +225,7 @@ class TwitchStream:
         draw.ellipse((x + 276, 40, x + 288, 52), fill=(int(255 * pulse), int(80 * pulse), int(80 * pulse)))
         latest = history[-1] if history else {}
         previous = history[-2] if len(history) > 1 else {}
-        draw.text((x, y), 'eval (stage 6)', font=self.small_font, fill=(200, 200, 220))
+        draw.text((x, y), self.eval_label, font=self.small_font, fill=(200, 200, 220))
         draw.text((x + 140, y), 'latest', font=self.small_font, fill=(200, 200, 220))
         draw.text((x + 200, y), 'delta', font=self.small_font, fill=(200, 200, 220))
         draw.text((x + 252, y), 'best', font=self.small_font, fill=(200, 200, 220))
@@ -225,11 +240,29 @@ class TwitchStream:
             draw.text((x + 252, y), format_value(best.get(key)), font=self.table_font, fill=(200, 200, 220))
             y += 22
         y += 6
-        for key, label in METRIC_LABELS:
-            draw.text((x, y), label, font=self.small_font, fill=(150, 150, 170))
-            draw.text((x + 150, y), format_value(metrics.get(key)), font=self.font, fill=(240, 240, 240))
-            y += 24
-        y += 6
+        for key, label, transform in METRIC_LABELS:
+            value = metrics.get(key)
+            if value is not None and transform is not None:
+                value = transform(value)
+            draw.text((x, y + 2), label, font=self.small_font, fill=(150, 150, 170))
+            draw.text((x + 150, y), format_value(value), font=self.font, fill=(240, 240, 240))
+            y += ROW
+        # training hits per stage on one line: "1:12  2:17  3:24 ..."
+        stages = sorted(int(k[len(STAGE_HITS_PREFIX):]) for k in metrics
+                        if k.startswith(STAGE_HITS_PREFIX) and k[len(STAGE_HITS_PREFIX):].isdigit())
+        if stages:
+            draw.text((x, y + 2), 'train hits by stage', font=self.small_font, fill=(150, 150, 170))
+            y += 18
+            cx = x
+            for stage in stages:
+                value = metrics[f'{STAGE_HITS_PREFIX}{stage}']
+                draw.text((cx, y), f'{stage}:', font=self.small_font, fill=(150, 150, 170))
+                cx += draw.textlength(f'{stage}:', font=self.small_font)
+                text = f'{value:.0f}' if abs(value) >= 10 else f'{value:.1f}'
+                draw.text((cx, y), text, font=self.table_font, fill=(240, 240, 240))
+                cx += draw.textlength(text + '  ', font=self.table_font)
+            y += 18
+        y += 4
         elapsed = datetime.now() - self.started_at
         draw.text((x, y), f'started {self.started_at:%b %d %H:%M}, up {format_duration(elapsed.total_seconds())}', font=self.small_font, fill=(150, 150, 170))
         y += 18
