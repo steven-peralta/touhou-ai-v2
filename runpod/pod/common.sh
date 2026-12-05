@@ -63,7 +63,7 @@ copy_tree() {
     [ -d "$src" ] || return 0
     mkdir -p "$dst"
     rsync -rW --inplace --size-only --no-perms --no-owner --no-group --omit-dir-times "$src"/ "$dst"/ 2>&1 \
-        | grep -v -E '^$|failed to set times' || true
+        | grep -v -E '^$|failed to set (times|permissions)|some files/attrs were not transferred' || true
 }
 
 sync_up() {
