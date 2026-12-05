@@ -472,7 +472,7 @@ def cmd_restart(args):
     pod = find_pod()
     stop_job(pod)
     cmd_push(argparse.Namespace(data=False, demos=False), pod)
-    cmd_start(argparse.Namespace(job=None, set=None), pod)
+    cmd_start(argparse.Namespace(job=None, set=args.set), pod)
 
 
 def cmd_launch(args):
@@ -569,6 +569,7 @@ def main():
     s.set_defaults(fn=cmd_stop_job)
 
     s = sub.add_parser('restart', help='stop the job, push the code, start it again (resumes from the newest checkpoint)')
+    s.add_argument('--set', action='append', metavar='KEY=VALUE', help='override a setting of runpod/train.env on the volume')
     s.set_defaults(fn=cmd_restart)
 
     s = sub.add_parser('down', help='stop the job and delete the pod (the volume stays)')
