@@ -116,12 +116,16 @@ class MetricsEvalCallback(EvalCallback):
 
     def _log_success_callback(self, locals_, globals_):
         super()._log_success_callback(locals_, globals_)
-        if self.stream is not None and locals_['i'] == 0:
-            if not locals_['done']:
+        if self.stream is not None:
+            # This runs once per step for every env that still has episodes to play. Env 0 is the one
+            # with a window: show it once per step for as long as the eval lasts, also after it has
+            # played its own share of the episodes (it keeps playing while the others finish).
+            counts, targets = locals_['episode_counts'], locals_['episode_count_targets']
+            if locals_['i'] == next(j for j in range(len(counts)) if counts[j] < targets[j]):
                 frame = self.eval_env.env_method('render', indices=0)[0]
                 if frame is not None:
                     self.stream.push_frame(np.ascontiguousarray(frame[..., :3]))
-            else:
+            if locals_['done']:
                 self._eval_episode += 1
                 # the phase line already names the stage; keep this within the panel's 34 characters
                 self.stream.set_status(f'episode {self._eval_episode}/{self.n_eval_episodes} done: {locals_["info"].get("hits", "?")} hits')

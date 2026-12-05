@@ -155,10 +155,10 @@ step_train() {
     export WANDB_RUN_GROUP=${TOUHOU_RUN:-main} WANDB_TAGS=${TOUHOU_RUN:-main}
     # free text for the wandb run's notes (what the run is for); the code adds its own description
     if [ -n "${RUN_NOTES:-}" ]; then export WANDB_NOTES=$RUN_NOTES; fi
-    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args} ${imitation_args}"
+    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${EVAL_ARGS:-} ${LR_ARGS:-} ${stream_args} ${imitation_args}"
     # shellcheck disable=SC2086
-    "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS $stream_args \
-        $imitation_args --game-res-path "$GAME" -o "$LOCAL/train/"
+    "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS ${EVAL_ARGS:-} \
+        ${LR_ARGS:-} $stream_args $imitation_args --game-res-path "$GAME" -o "$LOCAL/train/"
     sync_up
     touch "$STATE/train.done"
 }
@@ -177,7 +177,7 @@ step_bench() {
     log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE} $stream_args"
     # shellcheck disable=SC2086
     WANDB_MODE=offline "$PY" src/main.py --train ${load:+--load "$load"} --device "${BENCH_DEVICE:-$DEVICE}" --n-envs "$n" \
-        $TRAIN_ARGS $stream_args --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
+        $TRAIN_ARGS --n-eval-envs 1 $stream_args --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
         --game-res-path "$GAME" -o "$LOCAL/bench/" 2>&1 | grep -E --line-buffered 'fps|total_timesteps|time_elapsed|Error|error' || true
 }
 

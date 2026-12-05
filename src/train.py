@@ -212,7 +212,9 @@ def train(
     stream = TwitchStream(stream_key, title=run_name, total_steps=total_steps, eval_label=eval_label) if stream_key else None
     if stream is not None and not has_display:
         raise ValueError("Streaming needs a display for the eval env; pass --headless or set DISPLAY")
-    eval_env = SubprocVecEnv([lambda: TouhouGym(disable_render=not has_display, stage_num=stage_num, random_stage=random_stage, stages=eval_stages_list, fps_limit=60, unlock_fps=False, game_path=game_res_path, action_repeat=action_repeat, lives=eval_lives, **reward_kwargs) for _ in range(n_eval_envs)], start_method='spawn')
+    # Only the first eval env has a window (the one that is streamed or watched); it runs at 60 fps and,
+    # as the envs step together, sets the pace of the others. Without a display none is paced.
+    eval_env = SubprocVecEnv([lambda i=i: TouhouGym(disable_render=not (has_display and i == 0), stage_num=stage_num, random_stage=random_stage, stages=eval_stages_list, fps_limit=60, unlock_fps=False, game_path=game_res_path, action_repeat=action_repeat, lives=eval_lives, **reward_kwargs) for i in range(n_eval_envs)], start_method='spawn')
     eval_env = VecFrameStack(eval_env, n_stack=frame_stack_size)
     eval_env = VecMonitor(eval_env)
     atexit.register(stop_env_processes, eval_env)
@@ -244,7 +246,8 @@ def train(
     run.config.update(dict(hit_penalty=hit_penalty, fatal_hit_penalty=fatal_hit_penalty, score_reward_scale=score_reward_scale,
                            score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score,
                            bomb_penalty=bomb_penalty, lives=lives, lives_envs=env_lives, eval_lives=eval_lives,
-                           n_envs=n_envs, train_stages=train_stages, eval_stages=eval_stages_list))
+                           n_envs=n_envs, train_stages=train_stages, eval_stages=eval_stages_list,
+                           n_eval_envs=n_eval_envs, n_eval_episodes=n_eval_episodes))
 
     # ImitationPPO is RecurrentPPO until set_imitation() gives it demos; its checkpoints are the same
     if load_from_checkpoint:
