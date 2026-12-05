@@ -130,6 +130,11 @@ step_train() {
     fi
     local load n
     load=$(latest_checkpoint)
+    if [ -z "$load" ] && [ -n "${INIT_MODEL:-}" ]; then
+        # a run without a checkpoint of its own starts from a model of another run
+        load=$VOL/$INIT_MODEL
+        [ -f "$load" ] || { log "train: INIT_MODEL $load does not exist"; exit 2; }
+    fi
     if [ -z "$load" ]; then
         load=$(latest_pretrained)
         if [ -z "$load" ] && [ "${PRETRAIN:-1}" = 1 ]; then
@@ -137,15 +142,21 @@ step_train() {
         fi
     fi
     n=$(n_envs)
+    # the imitation term of src/imitation.py reads the demo set $DEMOS (made from the replays if missing)
+    local imitation_args=""
+    if [ "${IMITATION:-0}" = 1 ]; then
+        step_demos
+        imitation_args="--imitation-demos $(local_demos) $IMITATION_ARGS"
+    fi
     # Twitch: the eval env draws into a virtual display (Xvfb, --headless) and runs at 60 fps
     local stream_args=""
     case "${STREAM_KEY:-}" in ''|'{{'*) ;; *) [ "${STREAM:-1}" = 1 ] && stream_args="--stream --headless" ;; esac
     # resumed runs are new wandb runs; the group keeps the pieces of one run (pod name) together
     export WANDB_RUN_GROUP=${TOUHOU_RUN:-main} WANDB_TAGS=${TOUHOU_RUN:-main}
-    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args}"
+    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args} ${imitation_args}"
     # shellcheck disable=SC2086
     "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS $stream_args \
-        --game-res-path "$GAME" -o "$LOCAL/train/"
+        $imitation_args --game-res-path "$GAME" -o "$LOCAL/train/"
     sync_up
     touch "$STATE/train.done"
 }
@@ -171,7 +182,7 @@ step_bench() {
 case "${1:-pipeline}" in
     pipeline)
         [ -f "$STATE/check.done" ] || step_check
-        if [ "${PRETRAIN:-1}" = 1 ] && [ -z "$(latest_checkpoint)" ]; then step_pretrain; fi
+        if [ "${PRETRAIN:-1}" = 1 ] && [ -z "${INIT_MODEL:-}" ] && [ -z "$(latest_checkpoint)" ]; then step_pretrain; fi
         step_train ;;
     check) step_check ;;
     demos) step_demos ;;

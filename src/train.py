@@ -18,6 +18,8 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMoni
 from stable_baselines3.common.callbacks import CheckpointCallback, EvalCallback
 from sb3_contrib import RecurrentPPO as PPO
 
+from imitation import ImitationPPO, ImitationTerm
+
 
 def policy_architecture(entity_hidden, entity_out, trunk_width, lstm_size):
     return dict(
@@ -139,6 +141,11 @@ def train(
         pretrain_batch_size=256,
         pretrain_learning_rate=3e-4,
         pretrain_skip_value=False,
+        imitation_demos=None,
+        imitation_coef=0.1,
+        imitation_decay_steps=20_000_000,
+        imitation_batch_size=256,
+        imitation_max_steps=0,
         stream_key=None,
         entity_hidden=256,
         entity_out=128,
@@ -172,6 +179,7 @@ def train(
         sync_tensorboard=True,
         name=run_name
     )
+    run.config.update(dict(load_from_checkpoint=load_from_checkpoint))
 
     save_path = os.path.join(save_base_path, f'checkpoints/{run_name}')
     best_path = os.path.join(save_base_path, f'best/{run_name}')
@@ -238,8 +246,9 @@ def train(
                            bomb_penalty=bomb_penalty, lives=lives, lives_envs=env_lives, eval_lives=eval_lives,
                            n_envs=n_envs, train_stages=train_stages, eval_stages=eval_stages_list))
 
+    # ImitationPPO is RecurrentPPO until set_imitation() gives it demos; its checkpoints are the same
     if load_from_checkpoint:
-        model = PPO.load(
+        model = ImitationPPO.load(
             load_from_checkpoint,
             env,
             device=device,
@@ -254,7 +263,7 @@ def train(
             **optional_kwargs,
         )
     else:
-        model = PPO(
+        model = ImitationPPO(
             "MultiInputLstmPolicy",
             env,
             n_steps=n_steps,
@@ -296,6 +305,33 @@ def train(
         pretrained_path = os.path.join(save_base_path, f'pretrained/{run_name}')
         model.save(pretrained_path)
         print(f"Saved pretrained model to {pretrained_path}.zip")
+
+    if imitation_demos and imitation_coef > 0:
+        if model.num_timesteps >= imitation_decay_steps and not reset_timesteps:
+            print(f"Imitation: the weight reached zero at {imitation_decay_steps:,} steps; not loading the demos")
+        else:
+            term = ImitationTerm(imitation_demos, frame_stack_size, action_repeat, model.gamma, coef=imitation_coef,
+                                 decay_steps=imitation_decay_steps, batch_size=imitation_batch_size,
+                                 max_steps=imitation_max_steps or None)
+            term.dataset.check_spaces(model.observation_space, model.action_space)
+            model.set_imitation(term)
+            print(f"Imitation during PPO: {term.describe()}", flush=True)
+            run.config.update(dict(imitation_demos=os.path.basename(os.path.normpath(imitation_demos)),
+                                   imitation_coef=imitation_coef, imitation_decay_steps=imitation_decay_steps,
+                                   imitation_batch_size=imitation_batch_size, imitation_demo_episodes=term.dataset.n_episodes,
+                                   imitation_demo_steps=len(term.dataset)))
+            # the run's description in wandb: what is different about it, in words
+            run.notes = '\n\n'.join(filter(None, [
+                run.notes,
+                "PPO with an imitation term (src/imitation.py). Every PPO minibatch adds "
+                "coef x NLL(human action | human observation) on windows from the demos to the PPO loss, so the "
+                "behaviour learned in pretraining is not trained away in the first few million steps.",
+                f"Demos: {term.describe()}. Steps within 30 before / 32 after a hit are not imitated.",
+                f"Started from {load_from_checkpoint or 'a new model'} at {model.num_timesteps:,} steps.",
+                "Read imitation/coef (the weight), imitation/nll (the term, on the demo batches it trains on) and "
+                "imitation/val_nll, val_acc_direction, val_acc_focus (a fixed sample of held-out demo windows: how "
+                "human-like the policy still is).",
+            ]))
 
     metrics_callback = EpisodeMetricsCallback(stream=stream)
     metrics_callback.eval_callback = eval_callback

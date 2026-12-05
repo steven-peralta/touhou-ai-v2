@@ -108,10 +108,21 @@ class DenseColumn:
 class DemoDataset:
     """All demo episodes of a directory in memory, entity tables stored without padding (see EntityTable)."""
 
-    def __init__(self, demo_dir, frame_stack_size, action_repeat, gamma, val_fraction=0.1):
+    def __init__(self, demo_dir, frame_stack_size, action_repeat, gamma, val_fraction=0.1, max_steps=None, seed=0):
+        """max_steps: load a random subset of the episodes (the same for a given seed) of about that many
+        steps, for when the whole set does not fit in memory next to what else is running."""
         paths = sorted(glob.glob(os.path.join(demo_dir, '*.npz')))
         if not paths:
             raise ValueError(f"No demonstrations found in {demo_dir}")
+        if max_steps:
+            chosen, steps = [], 0
+            for i in np.random.default_rng(seed).permutation(len(paths)):
+                with np.load(paths[i]) as data:
+                    steps += len(data['actions'])
+                chosen.append(paths[i])
+                if steps >= max_steps:
+                    break
+            paths = sorted(chosen)
 
         self.obs = {}
         actions, returns, starts, imitate, train_idx, val_idx = [], [], [], [], [], []

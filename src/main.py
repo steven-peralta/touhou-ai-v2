@@ -58,6 +58,11 @@ parser.add_argument('--pretrain-only', action='store_true', help='Behavior-clone
 parser.add_argument('--pretrain-epochs', default=int(os.getenv('PRETRAIN_EPOCHS', '10')), type=int, help='Behavior cloning epochs')
 parser.add_argument('--pretrain-batch-size', default=int(os.getenv('PRETRAIN_BATCH_SIZE', '256')), type=int, help='Behavior cloning batch size')
 parser.add_argument('--pretrain-learning-rate', default=float(os.getenv('PRETRAIN_LEARNING_RATE', '3e-4')), type=float, help='Behavior cloning learning rate')
+parser.add_argument('--imitation-demos', default=os.getenv('IMITATION_DEMOS'), type=str, help='Directory of demonstrations to keep imitating during PPO: every minibatch adds coef x NLL of the demo actions to the PPO loss (src/imitation.py)')
+parser.add_argument('--imitation-coef', default=float(os.getenv('IMITATION_COEF', '0.1')), type=float, help='Weight of the imitation term at step 0')
+parser.add_argument('--imitation-decay-steps', default=int(os.getenv('IMITATION_DECAY_STEPS', '20000000')), type=int, help='Step at which the imitation weight, falling linearly, reaches zero')
+parser.add_argument('--imitation-batch-size', default=int(os.getenv('IMITATION_BATCH_SIZE', '256')), type=int, help='Demo steps per PPO minibatch (in windows of 32)')
+parser.add_argument('--imitation-max-steps', default=int(os.getenv('IMITATION_MAX_STEPS', '0')), type=int, help='Load a random subset of the demo episodes of about this many steps (0 = all); the demos are held in memory')
 parser.add_argument('--pretrain-skip-value', action='store_true', help='Skip fitting the value head to demo returns (use when the demos were recorded under a different reward)')
 parser.add_argument('--record-video', default=None, type=str, help='Record one episode of the loaded model to this mp4 path')
 parser.add_argument('--reward-report', action='store_true', help='Run the loaded model and report the per-episode sum of each reward term per stage (uses --eval-stages, --n-eval-episodes, --n-eval-envs)')
@@ -228,6 +233,11 @@ def main():
             pretrain_batch_size=args.pretrain_batch_size,
             pretrain_learning_rate=args.pretrain_learning_rate,
             pretrain_skip_value=args.pretrain_skip_value,
+            imitation_demos=args.imitation_demos,
+            imitation_coef=args.imitation_coef,
+            imitation_decay_steps=args.imitation_decay_steps,
+            imitation_batch_size=args.imitation_batch_size,
+            imitation_max_steps=args.imitation_max_steps,
             stream_key=stream_key if stream else None,
             entity_hidden=args.entity_hidden,
             entity_out=args.entity_out,
