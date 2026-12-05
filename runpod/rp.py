@@ -26,7 +26,8 @@ import urllib.request
 API = os.getenv('RUNPOD_API_URL', 'https://api.runpod.io/v2')
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-NAME = os.getenv('TOUHOU_POD_NAME', 'touhou-ai')        # pod name, also the volume name
+VOLUME_NAME = os.getenv('TOUHOU_VOLUME_NAME', 'touhou-ai')   # the global volume
+DEFAULT_POD = 'touhou-ai'
 VOLUME_PATH = '/workspace'                               # where the global volume is mounted
 VOL = f'{VOLUME_PATH}/touhou-ai'                         # our directory on it (runpod/pod/common.sh)
 IMAGE = 'runpod/base:2.1.1-ubuntu2404'                   # Ubuntu 24.04, Python 3.12, sshd; torch comes from pip
@@ -42,14 +43,23 @@ GPUS = [
     'NVIDIA RTX PRO 5000 Blackwell', 'NVIDIA RTX PRO 6000 Blackwell Server Edition',
 ]
 
-# Container start command: unpack the code from the volume, start the job if one is set, then hand
-# over to the image's own start script (sshd, keeps the container alive).
-START_CMD = (
-    f'mkdir -p /opt/touhou-ai /root/touhou/logs; '
-    f'if [ -f {VOL}/code.tar.gz ]; then tar -xzf {VOL}/code.tar.gz -C /opt/touhou-ai '
-    f'&& bash /opt/touhou-ai/runpod/pod/entry.sh >> /root/touhou/logs/entry.log 2>&1; fi; '
-    f'exec /start.sh'
-)
+
+def configure(name):
+    """Set the pod this invocation works on. A pod other than the default one is a separate run on the
+    same volume: its code, job state, checkpoints and logs live under runs/<name>/, only data/ is shared."""
+    global NAME, RUN, START_CMD
+    if not re.match(r'^[a-z0-9][a-z0-9-]*$', name):
+        die(f'bad pod name {name!r}: lower-case letters, digits and dashes')
+    NAME = name
+    RUN = VOL if name == DEFAULT_POD else f'{VOL}/runs/{name}'
+    # Container start command: unpack the code from the volume, start the job if one is set, then hand
+    # over to the image's own start script (sshd, keeps the container alive).
+    START_CMD = (
+        f'mkdir -p /opt/touhou-ai /root/touhou/logs; '
+        f'if [ -f {RUN}/code.tar.gz ]; then tar -xzf {RUN}/code.tar.gz -C /opt/touhou-ai '
+        f'&& bash /opt/touhou-ai/runpod/pod/entry.sh >> /root/touhou/logs/entry.log 2>&1; fi; '
+        f'exec /start.sh'
+    )
 
 
 def die(msg):
@@ -106,7 +116,7 @@ def paged(path, key):
 
 
 def find_volume():
-    vols = [v for v in paged('/global-volumes', 'globalVolumes') if v.get('name') == NAME]
+    vols = [v for v in paged('/global-volumes', 'globalVolumes') if v.get('name') == VOLUME_NAME]
     return vols[0] if vols else None
 
 
@@ -154,10 +164,10 @@ def remote(pod, script, stdin=None, check=True, capture=False, tty=False):
 def cmd_setup(args):
     vol = find_volume()
     if vol:
-        print(f'global volume {NAME}: {vol["id"]} (exists)')
+        print(f'global volume {VOLUME_NAME}: {vol["id"]} (exists)')
     else:
-        vol = api('POST', '/global-volumes', {'name': NAME})
-        print(f'global volume {NAME}: {vol["id"]} (created)')
+        vol = api('POST', '/global-volumes', {'name': VOLUME_NAME})
+        print(f'global volume {VOLUME_NAME}: {vol["id"]} (created)')
 
     secrets = {s['name'].lower(): s for s in paged('/account/secrets', 'secrets')}
     for name, env, label, required, replace in [(WANDB_SECRET, 'WANDB_API_KEY', 'wandb API key', True, args.wandb),
@@ -232,7 +242,8 @@ def pod_body(args, gpu, cloud, vol):
         'startSsh': True,
         'mounts': {'global': [{'volumeId': vol['id'], 'path': VOLUME_PATH}]},
         'env': {'WANDB_API_KEY': '{{ RUNPOD_SECRET_%s }}' % WANDB_SECRET,
-                'STREAM_KEY': '{{ RUNPOD_SECRET_%s }}' % STREAM_SECRET},
+                'STREAM_KEY': '{{ RUNPOD_SECRET_%s }}' % STREAM_SECRET,
+                **({} if NAME == DEFAULT_POD else {'TOUHOU_RUN': NAME})},
         'entrypoint': ['bash', '-c'],
         'cmd': [START_CMD],
     }
@@ -331,10 +342,10 @@ def cmd_status(args):
         print(f'  uptime {rt.get("uptimeInSeconds", 0) // 60} min')
     if pod.get('status') == 'RUNNING' and (pod.get('ssh') or {}).get('direct'):
         remote(pod, f'''
-cd {VOL}/state 2>/dev/null || exit 0
+cd {RUN}/state 2>/dev/null || exit 0
 for f in job running finished failed paused n_envs overrides.env; do [ -f $f ] && echo "  $f: $(tr '\\n' ' ' < $f)"; done
 grep -h 'stages in sync' replay_check.txt 2>/dev/null | sed 's/^/  replay check: /'
-echo "  newest checkpoint: $(find /root/touhou/train/checkpoints {VOL}/train/checkpoints -name '*_steps.zip' 2>/dev/null | sed 's/.*touhou-ai_//' | sort -n | tail -1)"
+echo "  newest checkpoint: $(find /root/touhou/train/checkpoints {RUN}/train/checkpoints -name '*_steps.zip' 2>/dev/null | sed 's/.*touhou-ai_//' | sort -n | tail -1)"
 nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader 2>/dev/null | sed 's/^/  gpu: /'
 echo "  load: $(cut -d' ' -f1-3 /proc/loadavg)"
 tail -n {args.lines} /root/touhou/logs/current 2>/dev/null | sed 's/^/  | /'
@@ -350,7 +361,7 @@ def cmd_down(args):
         print(f'stopped pod {pod["id"]} (rp.py up starts it again on the same machine)')
     else:
         api('POST', f'/pods/{pod["id"]}/action', {'action': 'terminate'})
-        print(f'terminated pod {pod["id"]}; the volume {NAME} keeps the data')
+        print(f'terminated pod {pod["id"]}; the volume {VOLUME_NAME} keeps the data')
 
 
 # ---------------------------------------------------------------------------------------- transfer
@@ -372,10 +383,10 @@ def cmd_push(args, pod=None):
     data, desc = code_archive()
     print(f'uploading code {desc} ({len(data) / 1e6:.1f} MB)')
     remote(pod, f'''set -e
-mkdir -p {VOL}/state /opt/touhou-ai
+mkdir -p {RUN}/state /opt/touhou-ai
 cat > /tmp/code.tar.gz
-cp /tmp/code.tar.gz {VOL}/code.tar.gz
-echo {shlex.quote(desc)} > {VOL}/state/code-version
+cp /tmp/code.tar.gz {RUN}/code.tar.gz
+echo {shlex.quote(desc)} > {RUN}/state/code-version
 if flock -n /tmp/touhou-supervisor.lock true; then
     tar -xzf /tmp/code.tar.gz -C /opt/touhou-ai
     echo "  unpacked to /opt/touhou-ai"
@@ -424,13 +435,13 @@ def cmd_start(args, pod=None):
         if not re.match(r'^[A-Z_][A-Z0-9_]*=', kv):
             die(f'--set takes KEY=VALUE, got {kv!r}')
         key, value = kv.split('=', 1)
-        sets += f'sed -i "/^{key}=/d" {VOL}/state/overrides.env 2>/dev/null; echo {shlex.quote(key + "=" + shlex.quote(value))} >> {VOL}/state/overrides.env\n'
+        sets += f'sed -i "/^{key}=/d" {RUN}/state/overrides.env 2>/dev/null; echo {shlex.quote(key + "=" + shlex.quote(value))} >> {RUN}/state/overrides.env\n'
     job = args.job or ''
     remote(pod, f'''set -e
-mkdir -p {VOL}/state
+mkdir -p {RUN}/state
 [ -f /opt/touhou-ai/runpod/pod/entry.sh ] || {{ echo "no code on the pod; run rp.py push first"; exit 1; }}
-{f"echo {shlex.quote(job)} > {VOL}/state/job" if job else ""}
-rm -f {VOL}/state/paused {VOL}/state/finished
+{f"echo {shlex.quote(job)} > {RUN}/state/job" if job else ""}
+rm -f {RUN}/state/paused {RUN}/state/finished
 {sets}
 bash /opt/touhou-ai/runpod/pod/entry.sh''')
     print('started; follow it with: rp.py logs -f')
@@ -439,7 +450,7 @@ bash /opt/touhou-ai/runpod/pod/entry.sh''')
 def stop_job(pod):
     print('stopping the job (checkpoints are synced to the volume first)')
     remote(pod, f'''
-touch {VOL}/state/paused {VOL}/state/stop-requested
+touch {RUN}/state/paused {RUN}/state/stop-requested
 free() {{ flock -n /tmp/touhou-supervisor.lock true; }}
 # [s]rc: the pattern must not match this shell's own command line
 pkill -INT -f '[s]rc/(main|replay_demos|replay_check).py' || true
@@ -488,13 +499,15 @@ def cmd_pull(args):
     dest = os.path.join(REPO, 'train', 'runpod')
     os.makedirs(dest, exist_ok=True)
     rsh = ' '.join(shlex.quote(a) for a in base[:-1])
-    src = f'{base[-1]}:{VOL}/train/{args.what}'
+    src = f'{base[-1]}:{RUN}/train/{args.what}'
     print(f'{src} -> {dest}')
     sys.exit(subprocess.run(['rsync', '-av', '-e', rsh, src, dest]).returncode)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--name', default=os.getenv('TOUHOU_POD_NAME', DEFAULT_POD),
+                   help='pod to work on (default touhou-ai); another name is a separate run on the same volume')
     sub = p.add_subparsers(dest='command', required=True)
 
     s = sub.add_parser('setup', help='create the global volume, the wandb secret, register the SSH key')
@@ -570,6 +583,7 @@ def main():
     s.set_defaults(fn=cmd_pull)
 
     args = p.parse_args()
+    configure(args.name)
     args.fn(args)
 
 

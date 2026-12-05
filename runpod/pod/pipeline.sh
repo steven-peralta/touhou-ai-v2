@@ -52,26 +52,30 @@ step_check() {
 
 demo_count() { { find "$1" -maxdepth 1 -name '*.npz' 2>/dev/null || true; } | wc -l; }
 
+# DEMOS names the demo set: data/demos/$DEMOS on the volume, converted with DEMO_ARGS.
 step_demos() {
     need_game
-    local vol_demos=$VOL/data/demos/replays local_demos=$LOCAL/demos/replays
-    if [ "$(demo_count "$vol_demos")" -ge "$EXPECTED_DEMO_EPISODES" ]; then
-        log "demos: $(demo_count "$vol_demos") episodes on the volume, skipping"; return 0
+    local vol_demos=$VOL/data/demos/$DEMOS local_demos=$LOCAL/demos/$DEMOS
+    if [ -f "$vol_demos/.complete" ] || { [ "$DEMOS" = replays ] && [ "$(demo_count "$vol_demos")" -ge "$EXPECTED_DEMO_EPISODES" ]; }; then
+        log "demos: $(demo_count "$vol_demos") episodes in $vol_demos, skipping"; return 0
     fi
     if ! ls "$VOL"/data/replays/th06/*.rpy >/dev/null 2>&1; then
         log "demos: no replays in $VOL/data/replays/th06 and no demos; upload them with: rp.py push --data"; exit 2
     fi
-    log "demos: replay_demos.py -j $JOBS"
+    log "demos: replay_demos.py $DEMO_ARGS -j $JOBS"
     rm -rf "$local_demos"; mkdir -p "$local_demos"
+    # shellcheck disable=SC2086
     "$PY" src/replay_demos.py --replays "$VOL/data/replays/th06" --game-res-path "$VOL/data/game" \
-        --out "$local_demos" -j "$JOBS" 2>&1 | tail -5
-    log "demos: $(demo_count "$local_demos") episodes, copying to the volume"
+        --out "$local_demos" -j "$JOBS" $DEMO_ARGS 2>&1 | tee "$LOCAL/logs/replay_demos-$DEMOS.txt" | tail -5
+    log "demos: $(demo_count "$local_demos") episodes, $(du -sh "$local_demos" | cut -f1), copying to the volume"
     copy_tree "$local_demos" "$vol_demos"
+    cp -f "$LOCAL/logs/replay_demos-$DEMOS.txt" "$STATE/" 2>/dev/null || true
+    touch "$vol_demos/.complete"
 }
 
 # pretraining and PPO read the demos from local disk
 local_demos() {
-    local vol_demos=$VOL/data/demos/replays local_demos=$LOCAL/demos/replays
+    local vol_demos=$VOL/data/demos/$DEMOS local_demos=$LOCAL/demos/$DEMOS
     if [ "$(demo_count "$local_demos")" -lt "$(demo_count "$vol_demos")" ]; then
         log "copying demos from the volume to local disk"
         mkdir -p "$local_demos"; cp -f "$vol_demos"/*.npz "$local_demos/"
