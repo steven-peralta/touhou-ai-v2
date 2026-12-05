@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Runs on the pod: one job, or the whole pipeline. Every step skips itself when its output already
+# exists, so the same command resumes after a pod restart.
+#
+#   pipeline.sh pipeline   check (once) -> demos -> pretrain -> train
+#   pipeline.sh check      replay sync check (src/replay_check.py)
+#   pipeline.sh demos      convert the replays into demos
+#   pipeline.sh pretrain   behaviour-clone the demos (skipped if a pretrained model exists)
+#   pipeline.sh train      PPO from the newest checkpoint, else from the newest pretrained model
+#   pipeline.sh bench      short PPO run without wandb, to measure steps/s (BENCH_DEVICE, BENCH_UPDATES)
+set -euo pipefail
+source "$(dirname "$0")/common.sh"
+load_settings
+cd "$CODE"
+PY="$VENV/bin/python"
+export PYTHONUNBUFFERED=1
+JOBS=$(vcpus)
+
+need_game() {
+    if ! ls "$VOL"/data/game/*CM.DAT >/dev/null 2>&1; then
+        log "no game data in $VOL/data/game; upload it with: rp.py push --data"
+        exit 2
+    fi
+}
+
+n_envs() {
+    # fixed for the whole run once chosen: n_envs x n_steps is the PPO batch
+    if [ -f "$STATE/n_envs" ]; then cat "$STATE/n_envs"; return; fi
+    local n=$N_ENVS
+    if [ "$n" = auto ]; then
+        n=$(( $(vcpus) - 2 )); [ "$n" -gt 32 ] && n=32; [ "$n" -lt 4 ] && n=4
+    fi
+    echo "$n" > "$STATE/n_envs"
+    echo "$n"
+}
+
+step_check() {
+    need_game
+    if ! ls "$VOL"/data/replays/th06/*.rpy >/dev/null 2>&1; then
+        log "check: no replays in $VOL/data/replays/th06, skipping"; return 0
+    fi
+    log "check: replay_check.py -j $JOBS"
+    set +e
+    "$PY" src/replay_check.py -j "$JOBS" --replays "$VOL/data/replays/th06" --game-res-path "$VOL/data/game" \
+        --json "$LOCAL/logs/replay_check.json" 2>&1 | tee "$LOCAL/logs/replay_check.txt" | tail -5
+    set -e
+    cp -f "$LOCAL/logs/replay_check.json" "$LOCAL/logs/replay_check.txt" "$STATE/" 2>/dev/null || true
+    # the Mac reference is 255/258 and exits non-zero for the 3 known desyncs; report, don't fail
+    log "check: $(grep -E 'stages in sync' "$LOCAL/logs/replay_check.txt" | tail -1)"
+    touch "$STATE/check.done"
+}
+
+demo_count() { find "$1" -maxdepth 1 -name '*.npz' 2>/dev/null | wc -l; }
+
+step_demos() {
+    need_game
+    local vol_demos=$VOL/data/demos/replays local_demos=$LOCAL/demos/replays
+    if [ "$(demo_count "$vol_demos")" -ge "$EXPECTED_DEMO_EPISODES" ]; then
+        log "demos: $(demo_count "$vol_demos") episodes on the volume, skipping"; return 0
+    fi
+    if ! ls "$VOL"/data/replays/th06/*.rpy >/dev/null 2>&1; then
+        log "demos: no replays in $VOL/data/replays/th06 and no demos; upload them with: rp.py push --data"; exit 2
+    fi
+    log "demos: replay_demos.py -j $JOBS"
+    rm -rf "$local_demos"; mkdir -p "$local_demos"
+    "$PY" src/replay_demos.py --replays "$VOL/data/replays/th06" --game-res-path "$VOL/data/game" \
+        --out "$local_demos" -j "$JOBS" 2>&1 | tail -5
+    log "demos: $(demo_count "$local_demos") episodes, copying to the volume"
+    copy_tree "$local_demos" "$vol_demos"
+}
+
+# pretraining and PPO read the demos from local disk
+local_demos() {
+    local vol_demos=$VOL/data/demos/replays local_demos=$LOCAL/demos/replays
+    if [ "$(demo_count "$local_demos")" -lt "$(demo_count "$vol_demos")" ]; then
+        log "copying demos from the volume to local disk"
+        mkdir -p "$local_demos"; cp -f "$vol_demos"/*.npz "$local_demos/"
+    fi
+    echo "$local_demos"
+}
+
+step_pretrain() {
+    if [ -n "$(latest_pretrained)" ]; then
+        log "pretrain: $(latest_pretrained) exists, skipping"; return 0
+    fi
+    step_demos
+    local demos; demos=$(local_demos)
+    log "pretrain: $PRETRAIN_ARGS on $(demo_count "$demos") demo episodes, device $DEVICE"
+    # shellcheck disable=SC2086
+    "$PY" src/main.py --pretrain-only --pretrain-demos "$demos" $PRETRAIN_ARGS --device "$DEVICE" -o "$LOCAL/train/"
+    sync_up
+}
+
+step_train() {
+    need_game
+    if [ -z "${WANDB_API_KEY:-}" ]; then
+        log "train: WANDB_API_KEY is not set (Runpod secret wandb_api_key); see runpod/README.md"; exit 2
+    fi
+    local load n
+    load=$(latest_checkpoint)
+    if [ -z "$load" ]; then
+        load=$(latest_pretrained)
+        if [ -z "$load" ] && [ "${PRETRAIN:-1}" = 1 ]; then
+            step_pretrain; load=$(latest_pretrained)
+        fi
+    fi
+    n=$(n_envs)
+    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>}"
+    # shellcheck disable=SC2086
+    "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS \
+        --game-res-path "$VOL/data/game" -o "$LOCAL/train/"
+    sync_up
+    touch "$STATE/train.done"
+}
+
+step_bench() {
+    need_game
+    local n updates=${BENCH_UPDATES:-3} load
+    n=$(n_envs); load=$(latest_checkpoint); [ -z "$load" ] && load=$(latest_pretrained)
+    log "bench: $updates updates, --n-envs $n --device ${BENCH_DEVICE:-$DEVICE}"
+    # shellcheck disable=SC2086
+    WANDB_MODE=offline "$PY" src/main.py --train ${load:+--load "$load"} --device "${BENCH_DEVICE:-$DEVICE}" --n-envs "$n" \
+        $TRAIN_ARGS --eval-freq 1000000000 --total-steps $(( n * 2048 * updates )) \
+        --game-res-path "$VOL/data/game" -o "$LOCAL/bench/" 2>&1 | grep -E --line-buffered 'fps|total_timesteps|time_elapsed|Error|error' || true
+}
+
+case "${1:-pipeline}" in
+    pipeline)
+        [ -f "$STATE/check.done" ] || step_check
+        if [ "${PRETRAIN:-1}" = 1 ] && [ -z "$(latest_checkpoint)" ]; then step_pretrain; fi
+        step_train ;;
+    check) step_check ;;
+    demos) step_demos ;;
+    pretrain) step_pretrain ;;
+    train) step_train ;;
+    bench) step_bench ;;
+    *) echo "unknown job $1"; exit 2 ;;
+esac
