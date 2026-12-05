@@ -105,9 +105,12 @@ step_train() {
         fi
     fi
     n=$(n_envs)
-    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>}"
+    # Twitch: the eval env draws into a virtual display (Xvfb, --headless) and runs at 60 fps
+    local stream_args=""
+    case "${STREAM_KEY:-}" in ''|'{{'*) ;; *) [ "${STREAM:-1}" = 1 ] && stream_args="--stream --headless" ;; esac
+    log "train: --n-envs $n --device $DEVICE --load ${load:-<new model>} ${stream_args}"
     # shellcheck disable=SC2086
-    "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS \
+    "$PY" src/main.py --train ${load:+--load "$load"} --device "$DEVICE" --n-envs "$n" $TRAIN_ARGS $stream_args \
         --game-res-path "$VOL/data/game" -o "$LOCAL/train/"
     sync_up
     touch "$STATE/train.done"

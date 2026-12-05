@@ -13,14 +13,12 @@ The API key is read from RUNPOD_API_KEY or ~/.runpod/config.toml (written by `ru
 """
 import argparse
 import getpass
-import io
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
-import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -33,6 +31,7 @@ VOLUME_PATH = '/workspace'                               # where the global volu
 VOL = f'{VOLUME_PATH}/touhou-ai'                         # our directory on it (runpod/pod/common.sh)
 IMAGE = 'runpod/base:2.1.1-ubuntu2404'                   # Ubuntu 24.04, Python 3.12, sshd; torch comes from pip
 WANDB_SECRET = 'touhou_ai_wandb_key'  # names are case-insensitive; WANDB_API_KEY may be taken
+STREAM_SECRET = 'touhou_ai_twitch_stream_key'  # optional; with it the eval env is streamed (runpod/train.env STREAM)
 
 # GPUs worth renting for this job, tried cheapest first. The policy is small: any of these finishes a
 # PPO update quickly, so what matters is price and enough vCPUs for the env processes.
@@ -123,7 +122,8 @@ def find_pod(required=True):
 # ---------------------------------------------------------------------------------------------- ssh
 
 def ssh_identity():
-    for path in [os.getenv('RUNPOD_SSH_KEY'), '~/.runpod/ssh/runpodctl-ssh-key', '~/.ssh/id_ed25519', '~/.ssh/id_rsa']:
+    for path in [os.getenv('RUNPOD_SSH_KEY'), '~/.runpod/ssh/runpodctl-ssh-key', '~/.ssh/id_ed25519', '~/.ssh/id_rsa',
+                 '~/.ssh/id_ed25519_master']:
         if path and os.path.exists(os.path.expanduser(path)):
             return os.path.expanduser(path)
     return None
@@ -160,20 +160,24 @@ def cmd_setup(args):
         print(f'global volume {NAME}: {vol["id"]} (created)')
 
     secrets = {s['name'].lower(): s for s in paged('/account/secrets', 'secrets')}
-    key = os.getenv('WANDB_API_KEY')
-    if WANDB_SECRET.lower() in secrets and not args.wandb:
-        print(f'secret {WANDB_SECRET}: exists (rp.py setup --wandb to replace it)')
-    else:
-        key = key or getpass.getpass('wandb API key: ').strip()
-        if not key:
-            die('no wandb key given')
-        if WANDB_SECRET.lower() in secrets:
-            api('PATCH', f'/account/secrets/{secrets[WANDB_SECRET.lower()]["id"]}', {'value': key})
-            print(f'secret {WANDB_SECRET}: replaced')
+    for name, env, label, required, replace in [(WANDB_SECRET, 'WANDB_API_KEY', 'wandb API key', True, args.wandb),
+                                                (STREAM_SECRET, 'STREAM_KEY', 'Twitch stream key (empty: no streaming)', False, args.stream_key)]:
+        existing = secrets.get(name.lower())
+        if existing and not replace:
+            print(f'secret {name}: exists')
+            continue
+        value = os.getenv(env) or (getpass.getpass(f'{label}: ').strip() if sys.stdin.isatty() else '')
+        if not value:
+            if required:
+                die(f'no {label} given (set {env})')
+            print(f'secret {name}: skipped')
+            continue
+        if existing:
+            api('PATCH', f'/account/secrets/{existing["id"]}', {'value': value})
+            print(f'secret {name}: replaced')
         else:
-            api('POST', '/account/secrets', {'name': WANDB_SECRET, 'value': key,
-                                             'description': 'wandb key for touhou-ai training pods'})
-            print(f'secret {WANDB_SECRET}: created')
+            api('POST', '/account/secrets', {'name': name, 'value': value, 'description': f'{label} for touhou-ai pods'})
+            print(f'secret {name}: created')
 
     pubs = [p for p in [args.ssh_key, (ssh_identity() or '') + '.pub'] if p and os.path.exists(os.path.expanduser(p))]
     if pubs:
@@ -227,7 +231,8 @@ def pod_body(args, gpu, cloud, vol):
         'ports': ['22/tcp'],
         'startSsh': True,
         'mounts': {'global': [{'volumeId': vol['id'], 'path': VOLUME_PATH}]},
-        'env': {'WANDB_API_KEY': '{{ RUNPOD_SECRET_%s }}' % WANDB_SECRET},
+        'env': {'WANDB_API_KEY': '{{ RUNPOD_SECRET_%s }}' % WANDB_SECRET,
+                'STREAM_KEY': '{{ RUNPOD_SECRET_%s }}' % STREAM_SECRET},
         'entrypoint': ['bash', '-c'],
         'cmd': [START_CMD],
     }
@@ -362,15 +367,6 @@ def code_archive():
     return data, desc
 
 
-def tar_files(pairs):
-    """pairs of (local path, name in archive) -> .tar.gz bytes"""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode='w:gz') as tar:
-        for path, name in pairs:
-            tar.add(path, arcname=name)
-    return buf.getvalue()
-
-
 def cmd_push(args, pod=None):
     pod = pod or find_pod()
     data, desc = code_archive()
@@ -387,34 +383,38 @@ else
     echo "  a job is running: the new code is used from its next start (rp.py restart)"
 fi''', stdin=data)
 
-    if args.data or args.demos:
-        pairs = []
+    if args.data:
         game = os.path.join(REPO, 'res', 'game')
-        dats = sorted(f for f in os.listdir(game) if f.upper().endswith('.DAT')) if os.path.isdir(game) else []
-        if args.data:
-            if not dats:
-                die(f'no .DAT files in {game}')
-            pairs += [(os.path.join(game, f), f'game/{f}') for f in dats]
-            replays = os.path.join(REPO, 'res', 'replays', 'th06')
-            if os.path.isdir(replays):
-                pairs.append((replays, 'replays/th06'))
-            else:
-                print(f'  no replays in {replays}: the replay check and demo conversion need them')
-        if args.demos:
-            demos = os.path.join(REPO, 'demos', 'replays')
-            if not os.path.isdir(demos):
-                die(f'no {demos}')
-            pairs.append((demos, 'demos/replays'))
-        blob = tar_files(pairs)
-        print(f'uploading data: {", ".join(n for _, n in pairs)} ({len(blob) / 1e6:.1f} MB)')
-        # unpack on local disk, then copy: the volume cannot set permission bits or rename
-        remote(pod, f'''set -e
-rm -rf /tmp/upload && mkdir -p /tmp/upload {VOL}/data
-tar -xzf - -C /tmp/upload --no-same-owner
-cp -r /tmp/upload/. {VOL}/data/
+        if not any(f.upper().endswith('.DAT') for f in (os.listdir(game) if os.path.isdir(game) else [])):
+            die(f'no .DAT files in {game}')
+        upload_dir(pod, os.path.join(REPO, 'res'), 'game', 'game')
+        if os.path.isdir(os.path.join(REPO, 'res', 'replays', 'th06')):
+            upload_dir(pod, os.path.join(REPO, 'res'), 'replays/th06', 'replays')
+        else:
+            print('  no res/replays/th06: the replay check and demo conversion need it')
+    if args.demos:
+        if not os.path.isdir(os.path.join(REPO, 'demos', 'replays')):
+            die('no demos/replays')
+        upload_dir(pod, os.path.join(REPO, 'demos'), 'replays', 'demos')
+
+
+def upload_dir(pod, parent, name, dest):
+    """Stream parent/name to $VOL/data/dest/<basename of name> over ssh with tar (no compression)."""
+    size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(os.path.join(parent, name)) for f in fs)
+    print(f'uploading {name} ({size / 1e6:.1f} MB) to {VOL}/data/{dest}', flush=True)
+    base = os.path.basename(name)
+    # unpack on local disk, then copy: the volume cannot set permission bits or rename
+    script = f"""set -e
+rm -rf /tmp/upload && mkdir -p /tmp/upload {VOL}/data/{dest}
+tar -xf - -C /tmp/upload --no-same-owner
+cp -r /tmp/upload/{base}/. {VOL}/data/{dest}/{base if dest != base else ''}
 rm -rf /tmp/upload
-echo "  game: $(ls {VOL}/data/game 2>/dev/null | wc -l) files, replays: $(ls {VOL}/data/replays/th06 2>/dev/null | wc -l), demos: $(ls {VOL}/data/demos/replays 2>/dev/null | wc -l)"''',
-               stdin=blob)
+echo "  $(find {VOL}/data/{dest} -type f | wc -l) files in {VOL}/data/{dest}" """
+    tar = subprocess.Popen(['tar', '-cf', '-', '-C', os.path.dirname(os.path.join(parent, name)), base], stdout=subprocess.PIPE)
+    rc = subprocess.run(ssh_base(pod) + ['bash', '-c', shlex.quote(script)], stdin=tar.stdout).returncode
+    tar.stdout.close()
+    if tar.wait() != 0 or rc != 0:
+        die(f'upload of {name} failed')
 
 
 def cmd_start(args, pod=None):
@@ -495,6 +495,7 @@ def main():
 
     s = sub.add_parser('setup', help='create the global volume, the wandb secret, register the SSH key')
     s.add_argument('--wandb', action='store_true', help='replace the wandb secret (reads WANDB_API_KEY or prompts)')
+    s.add_argument('--stream-key', action='store_true', help='set or replace the Twitch stream key secret (reads STREAM_KEY or prompts)')
     s.add_argument('--ssh-key', help='public key to register (default: the key rp.py connects with)')
     s.set_defaults(fn=cmd_setup)
 

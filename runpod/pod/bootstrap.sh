@@ -12,7 +12,8 @@ if [ ! -f /opt/.apt-done ]; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends build-essential python3 python3-venv python3-dev \
-        libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev rsync tmux curl ca-certificates >/dev/null
+        libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev rsync tmux curl ca-certificates \
+        xvfb ffmpeg fonts-dejavu-core libgl1 libgl1-mesa-dri libegl1 >/dev/null
     touch /opt/.apt-done
 fi
 
