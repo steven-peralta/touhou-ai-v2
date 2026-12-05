@@ -17,6 +17,18 @@ VENV=${TOUHOU_VENV:-/opt/venv}
 LOCAL=${TOUHOU_LOCAL:-/root/touhou}
 STATE=$VOL/state
 
+# Runpod puts secrets and pod info into the container's environment (PID 1), but sessions over SSH
+# (rp.py start) do not inherit it. Take what the jobs need from there when it is missing.
+if [ -r /proc/1/environ ]; then
+    while IFS= read -r -d '' kv; do
+        case "$kv" in
+            WANDB_API_KEY=*|WANDB_ENTITY=*|STREAM_KEY=*|RUNPOD_API_KEY=*|RUNPOD_POD_ID=*)
+                name=${kv%%=*}
+                [ -n "${!name:-}" ] || export "$kv" ;;
+        esac
+    done < /proc/1/environ
+fi
+
 mkdir -p "$VOL"/{data,train,logs,state} "$LOCAL"/{train,logs} 2>/dev/null || true
 
 log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*" >&2; }
