@@ -21,6 +21,7 @@ the game's own generator separately, as for the real stages.
     python src/stage_gen.py --seed 3                 # describe the stage
     python src/stage_gen.py --seed 3 --simulate      # run it headless without input, report what happened
     python src/stage_gen.py --seed 3 --watch         # play it in the game window (arrows, Z, X, shift)
+    python src/stage_gen.py --check 20               # self-test on seeds 0-19
 """
 import argparse
 import math
@@ -800,6 +801,32 @@ def simulate(stage, game_dir, max_frames=60 * 60 * 6, seed=0, real_stage=None, s
                 hits_per_minute=round(st.misses * 3600 / frames, 2))
 
 
+def _check_one(job):
+    seed, hosts, game_dir, forbidden = job
+    stage = generate_stage(seed, hosts, forbidden)
+    copied = len(original_volley_signatures([stage.ecl]) & forbidden)
+    return seed, stage.host, copied, simulate(stage, game_dir, seed=seed), simulate(stage, game_dir, seed=seed, shoot=True)
+
+
+def check(seeds, hosts, game_dir, workers=4):
+    """Generate and play the stages for seeds (a still player, then a shooting one); False if one copies
+    an original volley's shape or does not end on its own."""
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+    from th06_engine import Engine
+    forbidden = _load_originals(Engine(game_dir))
+    ok = True
+    print(f'{"seed":>6} {"host":>4} {"copied":>6}  still player: {"end":<8} {"s":>5} {"hits/min":>8} {"bullets":>7}'
+          f'  shooting player: {"end":<8} {"s":>5} {"hits/min":>8}')
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn')) as pool:
+        for seed, host, copied, still, shooting in pool.map(_check_one, [(s, hosts, game_dir, forbidden) for s in seeds]):
+            print(f'{seed:>6} {host:>4} {copied:>6}  {"":14}{still["result"]:<8} {still["seconds"]:>5} '
+                  f'{still["hits_per_minute"]:>8} {still["mean_bullets"]:>7}  {"":17}{shooting["result"]:<8} '
+                  f'{shooting["seconds"]:>5} {shooting["hits_per_minute"]:>8}', flush=True)
+            ok = ok and copied == 0 and still['result'] == 'cleared' and shooting['result'] == 'cleared'
+    return ok
+
+
 def main():
     import json
     import os
@@ -811,8 +838,12 @@ def main():
     parser.add_argument('--shoot', action='store_true', help='with --simulate: keep shooting from under the enemies')
     parser.add_argument('--watch', action='store_true', help='play it in the game window')
     parser.add_argument('--disasm', action='store_true', help='print the generated ECL')
+    parser.add_argument('--check', type=int, metavar='N', help='self-test: generate and play the stages of seeds '
+                        '--seed .. --seed+N-1 (exits non-zero if one copies an original volley or never ends)')
     args = parser.parse_args()
     hosts = tuple(int(s) for s in args.hosts.split(',')) if args.hosts else HOST_STAGES
+    if args.check:
+        raise SystemExit(0 if check(range(args.seed, args.seed + args.check), hosts, args.game) else 1)
     # The env avoids the original volleys' shapes; so does this, to describe the same stage.
     forbidden = frozenset()
     if os.path.isdir(args.game):
