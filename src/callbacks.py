@@ -126,10 +126,13 @@ def keep_finished_envs_playing(locals_):
 
 
 class MetricsEvalCallback(EvalCallback):
-    def __init__(self, *args, stream=None, **kwargs):
+    def __init__(self, *args, stream=None, seed=None, **kwargs):
+        """seed: reseed the eval envs (env i: seed + i) before every eval, so that every eval plays the same
+        stages with the same game seeds; None plays new ones each time."""
         super().__init__(*args, **kwargs)
         self._episode_metrics = {key: [] for key in EPISODE_METRICS}
         self.stream = stream
+        self.seed = seed
         self._eval_episode = 0
 
     def _log_success_callback(self, locals_, globals_):
@@ -170,8 +173,11 @@ class MetricsEvalCallback(EvalCallback):
         if self.eval_freq > 0 and self.n_calls % self.eval_freq == 0:
             self._episode_metrics = {key: [] for key in EPISODE_METRICS}
             self._eval_episode = 0
+            if self.seed is not None:
+                self.eval_env.seed(self.seed)  # used by the reset evaluate_policy starts with
             if self.stream is not None:
-                self.stream.set_phase(f'evaluating on stage {self._eval_stage()}')
+                stage = self._eval_stage()
+                self.stream.set_phase('evaluating on generated stages' if stage == 0 else f'evaluating on stage {stage}')
                 self.stream.set_status(f'eval at {self.model.num_timesteps:,} steps')
         continue_training = super()._on_step()
         if self.stream is not None and self.eval_freq > 0 and self.n_calls % self.eval_freq == 0:

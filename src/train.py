@@ -157,9 +157,11 @@ def train(
         score_reward_cap=None,
         danger_weighted_score=False,
         bomb_penalty=1.0,
+        generated_hosts=None,
         lives=0,
         lives_envs=None,
         eval_lives=1,
+        eval_seed=None,
         gae_lambda=None,
         target_kl=None,
         lr_schedule='constant',
@@ -196,7 +198,7 @@ def train(
 
     reward_kwargs = dict(hit_penalty=hit_penalty, fatal_hit_penalty=fatal_hit_penalty, score_reward_scale=score_reward_scale,
                          score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score,
-                         bomb_penalty=bomb_penalty)
+                         bomb_penalty=bomb_penalty, generated_hosts=generated_hosts)
 
     # training envs, each with its own lives budget (0 = invincible, 1 = mortal, N = N-th hit ends the episode)
     env_lives = parse_lives_envs(lives_envs, n_envs, lives)
@@ -223,6 +225,7 @@ def train(
     eval_callback = MetricsEvalCallback(
         eval_env,
         stream=stream,
+        seed=eval_seed,
         best_model_save_path=best_path,
         log_path=logs_path,
         eval_freq=eval_freq,

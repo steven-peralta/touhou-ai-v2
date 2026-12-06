@@ -106,6 +106,14 @@ int th06_read_input(void);
 // Copy the last drawn frame (640x480 RGBA, top row first) into out. Returns 0 if a frame was captured.
 int th06_read_frame(unsigned char *out);
 
+// Replace a game file (by its entry name, e.g. "ecldata1.ecl" or "msg1.dat") with the caller's data from the
+// next time the game loads it; data NULL removes the replacement. Used for generated stages.
+void th06_set_file_override(const char *name, const unsigned char *data, int size);
+void th06_clear_file_overrides(void);
+// Copy a game file (an archive entry name such as "ecldata1.ecl") into out (up to max_size bytes; out may
+// be NULL). Returns the file's size, or -1 if there is no such file. Needs th06_init first.
+int th06_read_game_file(const char *name, unsigned char *out, int max_size);
+
 // Hooks called from the game code (TH06_HEADLESS builds only).
 void th06_headless_stage_finished(int32_t frames);
 void th06_headless_stage_started(void);

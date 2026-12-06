@@ -27,6 +27,7 @@ The gym (`src/touhou_gym.py`) runs on this engine. The previous PyTouhou-based g
 - No font is required (without `msgothic.ttc` or `NotoSansJP-Regular.ttf` in the game directory, text is not drawn), the config file is never written back (parallel runs share the game directory), and 1.00 data (`ver0100.dat`) is accepted. `th06_data_version()` reports which version was loaded, and the gym warns when it is not 1.02h.
 - Files are opened relative to the game directory passed to `th06_init`, so the host process's working directory is left alone.
 - Live play: `th06_start_game` starts one stage like the game's stage practice, with the caller's seed; `th06_step` takes the keys for the frame; `th06_get_bullets/lasers/enemies/items` and `th06_get_state` export what the gym observes. `th06_init(dir, 1)` opens the real game window instead, and then `th06_read_input` reads the keyboard and `th06_read_frame` returns the drawn frame.
+- `th06_set_file_override(name, data, size)` makes the game load the caller's bytes in place of a game file (by entry name, such as `ecldata1.ecl`) from the next time it loads it; generated stages use it. `th06_read_game_file` copies a file out of the archives.
 - The game records a replay of every live game, as the original does. Its input buffer is fixed at 53998 changes and unchecked in the original, so the library stops recording (not the game) before it overflows.
 
 Build (macOS: `brew install premake sdl2 sdl2_image sdl2_ttf`):
@@ -146,6 +147,27 @@ The stage number is not observed, so a held-out stage gives the network no input
 ### Episodes
 
 An episode is one stage of the original game on Lunatic with Reimu A, started like the game's stage practice (power 0 on stage 1, 64 on stage 2, 128 from stage 3; 3 bombs; rank starts at 16 and moves as in the game). `reset(seed=...)` seeds the stage's random generator, so a seed and a sequence of actions always give the same episode. The empty stretch before the first enemy is skipped, and so are dialogue and the stage results (played through with the skip key held; those frames are not agent frames). The episode ends when the stage is cleared (`cleared` = 1) or on the hit that exhausts the lives budget.
+
+### Generated stages (stage 0)
+
+Stage 0 is a stage the agent has never seen: `src/stage_gen.py` writes a new one for every episode, and the engine plays it in place of a host stage's script. The host stage (1-6, drawn at random; `--generated-hosts` limits the choice) supplies the background, the starting power and the pool of characters to fight: its fairy kinds, and as midboss and boss one of its bosses (stage 1 Rumia; 2 Daiyousei, Cirno; 3 Meiling; 4 Koakuma, Patchouli; 5 Sakuya; 6 Sakuya, Remilia). What they do is new:
+
+- fairy waves: a kind from the pool, a formation (lines, mirrored pairs, side entries), a flight path (stop and leave, arcs, straight crossings, wandering) and a pattern;
+- an optional midboss and a boss with 3-5 phases, non-spells alternating with spell cards (named `Random Sign "..."`), each with a life bar, a timer and one or two layered patterns, as in the game.
+
+Patterns come from eleven families built on the game's own bullet instructions (spirals, aimed fans, rings, delayed-turn rings, rain with gravity, bouncers, curving flowers, wobbling streams, random-speed clouds, sprays that re-aim at the player, laser fences) with random parameters, so the bullets move like the game's and the observation describes them the same way. None reuses an original pattern: every volley's shape (bullet type, counts, speeds, spread, effect flags) is checked against the 563 shapes in the game's seven stage scripts and nudged when it matches; over 300 generated stages (7,498 volley shapes) none matches. A stage lasts 3-5 minutes when nobody shoots (every boss phase then times out) and 2-3 minutes for a player who keeps shooting.
+
+```
+python src/main.py --reward-report --load <ckpt>.zip --eval-stages 0 --n-eval-episodes 30 --n-eval-envs 30 --mortal --eval-seed 1
+python src/main.py --train ... --train-stages 1,2,3,4,5 --eval-stages 0 --eval-seed 1     # periodic evals on generated stages
+python src/stage_gen.py --seed 1742692732 --watch    # play a stage yourself (the stage_seed of an episode)
+python src/stage_gen.py --seed 1742692732            # what is in it (waves, bosses, patterns)
+python src/stage_gen.py --check 20                   # self-test: 20 stages, played without and with shooting
+```
+
+Metrics for generated stages are logged as stage 0 (`..._stage0`), and every episode's info carries `stage_seed` and `host_stage`; the reward report's JSON lists them per episode. `--eval-seed N` reseeds the eval envs (env i: N + i) before every eval, so each eval plays the same generated stages with the same game seeds and evals at different checkpoints compare like for like; without it every eval plays new ones. The seed fixes the stage completely: `stage_gen.generate_stage(seed)` always gives the same stage.
+
+Difficulty, measured on 24 generated stages against the six real ones by a player who never moves (invincible): 4.0-8.6 hits per minute (real stages 7.5-8.9) with 43-97 bullets on screen on average (real 52-150). Generated stages are on average somewhat easier to stand still in than the real ones; nobody has measured how hard they are to play well.
 
 ### Bombs
 

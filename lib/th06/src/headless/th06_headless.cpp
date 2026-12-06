@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
+#include <vector>
 
 #include "../AnmManager.hpp"
 #include "../Chain.hpp"
@@ -17,6 +19,7 @@
 #include "../BulletManager.hpp"
 #include "../Controller.hpp"
 #include "../EnemyManager.hpp"
+#include "../FileSystem.hpp"
 #include "../GameManager.hpp"
 #include "../Gui.hpp"
 #include "../ItemManager.hpp"
@@ -339,7 +342,8 @@ extern "C" void th06_get_state(th06_state *out)
     out->graze = g_GameManager.grazeInStage;
     out->items_collected = g_HeadlessItemsCollected;
     out->point_items = g_GameManager.pointItemsCollected;
-    out->msg_active = g_Gui.HasCurrentMsgIdx() ? 1 : 0;
+    // The GUI's state is freed when gameplay ends (a second step after th06_step reported it).
+    out->msg_active = g_Gui.impl != NULL && g_Gui.HasCurrentMsgIdx() ? 1 : 0;
     out->in_retry_menu = g_GameManager.isInRetryMenu ? 1 : 0;
     out->player_hitbox = g_Player.hitboxSize.x;
     out->frame = s_Frame;
@@ -552,4 +556,56 @@ extern "C" int th06_read_frame(unsigned char *out)
 extern "C" int th06_data_version(void)
 {
     return g_HeadlessDataVersion;
+}
+
+// Game files replaced by the caller (th06_set_file_override), keyed by entry name ("ecldata1.ecl").
+static std::map<std::string, std::vector<unsigned char>> s_FileOverrides;
+
+// Called from FileSystem::OpenPath: a malloc'd copy of the replacement (the game frees what it loads).
+unsigned char *HeadlessOverrideFile(const char *entryname, size_t *size)
+{
+    auto it = s_FileOverrides.find(entryname);
+    if (it == s_FileOverrides.end())
+    {
+        return NULL;
+    }
+    unsigned char *data = (unsigned char *)std::malloc(it->second.size() ? it->second.size() : 1);
+    std::memcpy(data, it->second.data(), it->second.size());
+    *size = it->second.size();
+    return data;
+}
+
+extern "C" void th06_set_file_override(const char *name, const unsigned char *data, int size)
+{
+    if (data == NULL || size < 0)
+    {
+        s_FileOverrides.erase(name);
+        return;
+    }
+    s_FileOverrides[name].assign(data, data + size);
+}
+
+extern "C" void th06_clear_file_overrides(void)
+{
+    s_FileOverrides.clear();
+}
+
+extern "C" int th06_read_game_file(const char *name, unsigned char *out, int max_size)
+{
+    // Archive entries are looked up by their name; anything else is a path in the game directory. The
+    // stage archives (ECL, MSG, stage ANMs) are opened as a game start would; LoadPbg3 keeps open ones.
+    g_Supervisor.LoadPbg3(CM_PBG3_INDEX, TH_CM_DAT_FILE);
+    g_Supervisor.LoadPbg3(ST_PBG3_INDEX, TH_ST_DAT_FILE);
+    u8 *data = FileSystem::OpenPath(name, 0);
+    if (data == NULL)
+    {
+        return -1;
+    }
+    i32 size = (i32)g_LastFileSize;
+    if (out != NULL)
+    {
+        std::memcpy(out, data, ZUN_MIN(size, max_size));
+    }
+    std::free(data);
+    return size;
 }

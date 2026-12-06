@@ -97,6 +97,8 @@ class Engine:
         for name in ('th06_get_bullets', 'th06_get_lasers', 'th06_get_enemies', 'th06_get_items'):
             getattr(lib, name).argtypes = [float_p, ctypes.c_int]
         lib.th06_read_frame.argtypes = [np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')]
+        lib.th06_set_file_override.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+        lib.th06_read_game_file.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
         self.render = render
         result = lib.th06_init(os.path.abspath(game_dir).encode(), int(render))
         if result != 0:
@@ -153,6 +155,26 @@ class Engine:
         """The last drawn frame as (480, 640, 4) RGBA, or None before the first rendered step."""
         pixels = np.zeros((FRAME_HEIGHT, FRAME_WIDTH, 4), dtype=np.uint8)
         return pixels if self.lib.th06_read_frame(pixels) == 0 else None
+
+    def set_file_override(self, name, data):
+        """Load data in place of the game file name (an archive entry such as 'ecldata1.ecl') from the next
+        time the game loads it; None removes the replacement."""
+        if data is None:
+            self.lib.th06_set_file_override(name.encode(), None, -1)
+        else:
+            self.lib.th06_set_file_override(name.encode(), bytes(data), len(data))
+
+    def clear_file_overrides(self):
+        self.lib.th06_clear_file_overrides()
+
+    def read_game_file(self, name):
+        """The contents of a game file (an archive entry name such as 'ecldata1.ecl'), or None."""
+        size = self.lib.th06_read_game_file(name.encode(), None, 0)
+        if size < 0:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        self.lib.th06_read_game_file(name.encode(), buf, size)
+        return buf.raw
 
     def stage_end(self, stage):
         end = StageEnd()

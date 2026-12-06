@@ -19,10 +19,11 @@ parser.add_argument('--n-eval-envs', default=os.getenv('N_EVAL_ENVS', multiproce
 parser.add_argument('--frame-stack', default=os.getenv('FRAME_STACK', '1'), type=int, help='Frame stack')
 parser.add_argument('--action-repeat', default=os.getenv('ACTION_REPEAT', '2'), type=int, help='Game frames per agent action')
 parser.add_argument('-l', '--load', default=os.getenv('LOAD_MODEL'), type=str, help='Load model')
-parser.add_argument('--stage', default=os.getenv('STAGE', '1'), type=int, help='Stage')
+parser.add_argument('--stage', default=os.getenv('STAGE', '1'), type=int, help='Stage (0 = a generated stage, a new one every episode; see src/stage_gen.py)')
 parser.add_argument('--random-stage', action='store_true', help='Random stage')
 parser.add_argument('--train-stages', default=None, type=str, help='Comma-separated list of training stages (e.g. 1,2,3,4,5)')
-parser.add_argument('--eval-stages', default=None, type=str, help='Comma-separated list of eval stages (e.g. 6)')
+parser.add_argument('--eval-stages', default=None, type=str, help='Comma-separated list of eval stages (e.g. 6; 0 = generated stages the agent has never seen)')
+parser.add_argument('--generated-hosts', default=os.getenv('GENERATED_HOSTS'), type=str, help='Host stages generated stages (stage 0) draw their sprites, background and enemy/boss pool from (default 1,2,3,4,5,6)')
 parser.add_argument('-d', '--device', default=os.getenv('DEVICE', 'cuda'), type=str, help='Device')
 parser.add_argument('--stream', action='store_true', help='Stream the eval env with live metrics to Twitch (needs STREAM_KEY)')
 parser.add_argument('--headless', action='store_true', help='Headless')
@@ -52,6 +53,7 @@ parser.add_argument('--record-episodes', default=int(os.getenv('RECORD_EPISODES'
 parser.add_argument('--mortal', action='store_true', help='Alias for --lives 1 when recording or running the reward report')
 parser.add_argument('--lives', default=int(os.getenv('LIVES', '0')), type=int, help='Hits an episode survives before it ends: 0 = invincible, 1 = mortal, N = the N-th hit ends it (training envs not covered by --lives-envs, recording, reward report)')
 parser.add_argument('--lives-envs', default=os.getenv('LIVES_ENVS'), type=str, help='Per-env lives for training, e.g. "4:1,10:3" = 4 mortal envs then 10 envs with 3 lives; the rest use --lives')
+parser.add_argument('--eval-seed', default=int(os.getenv('EVAL_SEED')) if os.getenv('EVAL_SEED') else None, type=int, help='Seed the eval envs with this (env i: seed + i) before every eval, so each eval plays the same stages and game seeds (with --eval-stages 0: the same generated stages); default: new ones every eval')
 parser.add_argument('--eval-lives', default=int(os.getenv('EVAL_LIVES', '1')), type=int, help='Lives of the eval env (1 = mortal, as before)')
 parser.add_argument('--pretrain-demos', default=os.getenv('PRETRAIN_DEMOS'), type=str, help='Directory of recorded demonstrations to behavior-clone before PPO training')
 parser.add_argument('--pretrain-only', action='store_true', help='Behavior-clone --pretrain-demos into a new (or --load) model and save it; no PPO, no wandb')
@@ -123,6 +125,7 @@ def main():
         score_reward_cap=args.score_reward_cap,
         danger_weighted_score=args.danger_weighted_score,
         bomb_penalty=args.bomb_penalty,
+        generated_hosts=[int(s) for s in args.generated_hosts.split(',')] if args.generated_hosts else None,
     )
     lives = 1 if args.mortal else args.lives
     lives_envs = args.lives_envs
@@ -144,6 +147,7 @@ def main():
             game_res_path=game_res_path,
             device=device,
             lives=lives,
+            seed=args.eval_seed,
             **reward_kwargs,
         )
     elif args.record_video:
@@ -246,6 +250,7 @@ def main():
             lives=args.lives,
             lives_envs=lives_envs,
             eval_lives=args.eval_lives,
+            eval_seed=args.eval_seed,
             **reward_kwargs,
         )
     else:
