@@ -107,6 +107,18 @@ class EpisodeMetricsCallback(BaseCallback):
         return calls_left * self.training_env.num_envs
 
 
+def keep_finished_envs_playing(locals_):
+    """Call from an evaluate_policy callback (at least once per eval step; more often does no harm).
+
+    evaluate_policy only updates episode_starts for the envs that still have episodes to play. An env
+    that has played its share keeps the True of its last counted episode, so its LSTM state is reset at
+    every step from then on and it plays without memory (it drifts into a corner and stays there).
+    Nothing of that is scored, but the streamed env is watched for the whole eval."""
+    counts, targets = locals_['episode_counts'], locals_['episode_count_targets']
+    finished = counts >= targets
+    locals_['episode_starts'][finished] = locals_['dones'][finished]
+
+
 class MetricsEvalCallback(EvalCallback):
     def __init__(self, *args, stream=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -116,6 +128,7 @@ class MetricsEvalCallback(EvalCallback):
 
     def _log_success_callback(self, locals_, globals_):
         super()._log_success_callback(locals_, globals_)
+        keep_finished_envs_playing(locals_)  # the env with a window is watched after its own episode too
         if self.stream is not None:
             # This runs once per step for every env that still has episodes to play. Env 0 is the one
             # with a window: show it once per step for as long as the eval lasts, also after it has
