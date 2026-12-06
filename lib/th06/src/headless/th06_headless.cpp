@@ -4,6 +4,7 @@
 // graphics backend that draws nothing. Input comes from th06_step's argument instead of
 // the keyboard. Exposed as a plain C API for Python (ctypes).
 
+#include <cstdlib>
 #include <SDL2/SDL.h>
 #include <cmath>
 #include <cstdio>
@@ -37,6 +38,7 @@ bool g_HeadlessAutostart = false;
 std::string g_HeadlessBaseDir;
 int g_HeadlessSeed = -1;
 int g_HeadlessItemsCollected = 0;
+extern bool g_HeadlessExiting;  // Chain.cpp
 
 u16 HeadlessReadDevices(void);
 
@@ -96,6 +98,8 @@ extern "C" int th06_init(const char *game_dir, int render)
     {
         g_HeadlessBaseDir.pop_back();
     }
+    // Registered after the library's statics were constructed, so it runs before their destructors.
+    std::atexit([] { g_HeadlessExiting = true; });
     SDL_Init(SDL_INIT_TIMER);
     if (g_Supervisor.LoadConfig(TH_CONFIG_FILE) != ZUN_SUCCESS)
     {
@@ -129,9 +133,41 @@ extern "C" int th06_init(const char *game_dir, int render)
     return 0;
 }
 
+// Whether ReplayManager will accept the file: T6RP, checksum right, recorded by this game version.
+static bool ReplayIsPlayable(const char *path)
+{
+    FILE *file = std::fopen(path, "rb");
+    if (file == NULL)
+    {
+        return false;
+    }
+    std::fseek(file, 0, SEEK_END);
+    long size = std::ftell(file);
+    std::fseek(file, 0, SEEK_SET);
+    bool playable = false;
+    if (size >= (long)sizeof(ReplayHeader))
+    {
+        // ValidateReplayData deobfuscates in place, so it gets its own copy
+        u8 *data = (u8 *)std::malloc(size);
+        if (data != NULL && std::fread(data, 1, size, file) == (size_t)size)
+        {
+            playable = ReplayManager::ValidateReplayData((ReplayHeader *)data, (i32)size) == ZUN_SUCCESS;
+        }
+        std::free(data);
+    }
+    std::fclose(file);
+    return playable;
+}
+
 extern "C" int th06_start_replay(const char *replay_path, int stage, int difficulty, int shottype, int lives,
                                  int bombs)
 {
+    // The original only lists replays that pass this check. Without it ReplayManager's added callback
+    // fails (another game version, a bad checksum) and playback reads an input pointer never set.
+    if (!ReplayIsPlayable(replay_path))
+    {
+        return 1;
+    }
     // Same setup as MainMenu's replay selection; the supervisor then starts the game directly.
     std::memset(s_StageEnds, 0, sizeof(s_StageEnds));
     s_PlayingStage = 0;

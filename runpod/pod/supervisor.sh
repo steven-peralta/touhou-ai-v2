@@ -12,7 +12,7 @@ flock -n 9 || { log "supervisor already running"; exit 0; }
 
 job=$(cat "$STATE/job" 2>/dev/null || true)
 [ -n "$job" ] || { log "no job in $STATE/job"; exit 0; }
-rm -f "$STATE/failed" "$STATE/finished"
+rm -f "$STATE/failed" "$STATE/finished" "$STATE/stop-requested"
 echo "$job" > "$STATE/running"
 
 if ! bash "$HERE/bootstrap.sh"; then
@@ -20,7 +20,8 @@ if ! bash "$HERE/bootstrap.sh"; then
 fi
 load_settings
 
-( while sleep "${SYNC_INTERVAL:-300}"; do sync_up; done ) &
+# children must not inherit the lock (fd 9): a leftover sleep, Xvfb or ffmpeg would keep it held
+( while sleep "${SYNC_INTERVAL:-300}"; do sync_up; done ) 9>&- &
 sync_pid=$!
 trap 'kill $sync_pid 2>/dev/null; sync_up; rm -f "$STATE/running"' EXIT
 
@@ -31,7 +32,7 @@ while :; do
     ln -sfn "$logfile" "$LOCAL/logs/current"
     log "job $job, attempt $attempt, log $logfile"
     started=$(date +%s)
-    bash "$HERE/pipeline.sh" "$job" > >(tee -a "$logfile") 2>&1
+    bash "$HERE/pipeline.sh" "$job" > >(tee -a "$logfile") 2>&1 9>&-
     rc=$?
     sync_up
     if [ -f "$STATE/stop-requested" ]; then

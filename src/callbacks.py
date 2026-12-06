@@ -14,6 +14,12 @@ EPISODE_TAGS = ('stage', 'lives')
 GROUP_METRICS = ('hits', 'bombs', 'score', 'cleared', 'frames', 'items', 'score_per_life', 'reward_score', 'reward_hits')
 
 
+# An eval episode that lasts this many game frames (20 s) has survived the opening of its stage. The
+# mean reward of one-life episodes is mostly a count of those that do: of 30 replayed stage-6 episodes,
+# 14 ended in the first 18 s (with no bomb used) and the others lasted up to 3 minutes.
+OPENING_FRAMES = 1200
+
+
 def env_type_name(lives):
     lives = int(lives)
     return 'invincible' if lives <= 0 else 'mortal' if lives == 1 else f'lives{lives}'
@@ -107,6 +113,18 @@ class EpisodeMetricsCallback(BaseCallback):
         return calls_left * self.training_env.num_envs
 
 
+def keep_finished_envs_playing(locals_):
+    """Call from an evaluate_policy callback (at least once per eval step; more often does no harm).
+
+    evaluate_policy only updates episode_starts for the envs that still have episodes to play. An env
+    that has played its share keeps the True of its last counted episode, so its LSTM state is reset at
+    every step from then on and it plays without memory (it drifts into a corner and stays there).
+    Nothing of that is scored, but the streamed env is watched for the whole eval."""
+    counts, targets = locals_['episode_counts'], locals_['episode_count_targets']
+    finished = counts >= targets
+    locals_['episode_starts'][finished] = locals_['dones'][finished]
+
+
 class MetricsEvalCallback(EvalCallback):
     def __init__(self, *args, stream=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -116,12 +134,17 @@ class MetricsEvalCallback(EvalCallback):
 
     def _log_success_callback(self, locals_, globals_):
         super()._log_success_callback(locals_, globals_)
-        if self.stream is not None and locals_['i'] == 0:
-            if not locals_['done']:
+        keep_finished_envs_playing(locals_)  # the env with a window is watched after its own episode too
+        if self.stream is not None:
+            # This runs once per step for every env that still has episodes to play. Env 0 is the one
+            # with a window: show it once per step for as long as the eval lasts, also after it has
+            # played its own share of the episodes (it keeps playing while the others finish).
+            counts, targets = locals_['episode_counts'], locals_['episode_count_targets']
+            if locals_['i'] == next(j for j in range(len(counts)) if counts[j] < targets[j]):
                 frame = self.eval_env.env_method('render', indices=0)[0]
                 if frame is not None:
                     self.stream.push_frame(np.ascontiguousarray(frame[..., :3]))
-            else:
+            if locals_['done']:
                 self._eval_episode += 1
                 # the phase line already names the stage; keep this within the panel's 34 characters
                 self.stream.set_status(f'episode {self._eval_episode}/{self.n_eval_episodes} done: {locals_["info"].get("hits", "?")} hits')
@@ -132,6 +155,10 @@ class MetricsEvalCallback(EvalCallback):
             if key in info:
                 self._episode_metrics[key].append(info[key])
                 self.logger.record(f'eval/mean_ep_{key}', float(np.mean(self._episode_metrics[key])))
+        if 'frames' in info:
+            frames = np.array(self._episode_metrics['frames'])
+            self.logger.record('eval/share_past_opening', float(np.mean(frames >= OPENING_FRAMES)))
+            self.logger.record('eval/median_ep_frames', float(np.median(frames)))
 
     def _eval_stage(self):
         try:

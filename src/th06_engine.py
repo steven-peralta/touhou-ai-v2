@@ -30,6 +30,32 @@ BULLET_FIELDS, LASER_FIELDS, ENEMY_FIELDS, ITEM_FIELDS = 13, 8, 6, 3
 FRAME_WIDTH, FRAME_HEIGHT = 640, 480
 
 
+REPLAY_VERSION = 0x102  # the engine is EoSD 1.02h and plays only replays recorded by it
+
+
+class ReplayError(ValueError):
+    """A replay file the engine cannot play; .reason says why."""
+
+    def __init__(self, path, reason):
+        super().__init__(f'{os.path.basename(path)}: {reason}')
+        self.reason = reason
+
+
+def replay_problem(path):
+    """Why the engine refuses a replay file (it checks the magic, the version and the checksum)."""
+    try:
+        with open(path, 'rb') as f:
+            header = f.read(6)
+    except OSError as e:
+        return f'cannot read it ({e.strerror})'
+    if len(header) < 6 or header[:4] != b'T6RP':
+        return 'not an EoSD replay'
+    version = int.from_bytes(header[4:6], 'little')
+    if version != REPLAY_VERSION:
+        return f'recorded by game version {version:#x}, the engine plays {REPLAY_VERSION:#x}'
+    return 'damaged (too short or wrong checksum)'
+
+
 def _struct(fields):
     class Struct(ctypes.Structure):
         _fields_ = fields
@@ -86,7 +112,10 @@ class Engine:
         return self.lib.th06_data_version()
 
     def start_replay(self, path, stage, difficulty, shottype, lives, bombs):
-        self.lib.th06_start_replay(os.path.abspath(path).encode(), stage, difficulty, shottype, lives, bombs)
+        """Play a replay from the given stage. Raises ReplayError for a file the engine cannot play."""
+        path = os.path.abspath(path)
+        if self.lib.th06_start_replay(path.encode(), stage, difficulty, shottype, lives, bombs) != 0:
+            raise ReplayError(path, replay_problem(path))
 
     def start_game(self, stage, difficulty, shottype, lives=2, bombs=3, seed=-1):
         """Start one stage (1-7) like stage practice. lives = spare lives. The game begins on the next step."""

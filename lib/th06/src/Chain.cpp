@@ -22,8 +22,21 @@ ChainElem::ChainElem()
     isHeapAllocated = false;
 }
 
+#ifdef TH06_HEADLESS
+// Set by an exit handler the library registers in th06_init. Static ChainElems are destroyed at
+// process exit in an order the game never planned for; their deletedCallbacks then tear down managers
+// that are already gone (a segfault in Gui::FreeMsgFile on Linux). The process is ending: skip them.
+bool g_HeadlessExiting = false;
+#endif
+
 ChainElem::~ChainElem()
 {
+#ifdef TH06_HEADLESS
+    if (g_HeadlessExiting)
+    {
+        return;
+    }
+#endif
     if (deletedCallback != NULL)
     {
         this->deletedCallback(this->arg);
