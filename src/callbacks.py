@@ -14,6 +14,12 @@ EPISODE_TAGS = ('stage', 'lives')
 GROUP_METRICS = ('hits', 'bombs', 'score', 'cleared', 'frames', 'items', 'score_per_life', 'reward_score', 'reward_hits')
 
 
+# An eval episode that lasts this many game frames (20 s) has survived the opening of its stage. The
+# mean reward of one-life episodes is mostly a count of those that do: of 30 replayed stage-6 episodes,
+# 14 ended in the first 18 s (with no bomb used) and the others lasted up to 3 minutes.
+OPENING_FRAMES = 1200
+
+
 def env_type_name(lives):
     lives = int(lives)
     return 'invincible' if lives <= 0 else 'mortal' if lives == 1 else f'lives{lives}'
@@ -149,6 +155,10 @@ class MetricsEvalCallback(EvalCallback):
             if key in info:
                 self._episode_metrics[key].append(info[key])
                 self.logger.record(f'eval/mean_ep_{key}', float(np.mean(self._episode_metrics[key])))
+        if 'frames' in info:
+            frames = np.array(self._episode_metrics['frames'])
+            self.logger.record('eval/share_past_opening', float(np.mean(frames >= OPENING_FRAMES)))
+            self.logger.record('eval/median_ep_frames', float(np.median(frames)))
 
     def _eval_stage(self):
         try:
