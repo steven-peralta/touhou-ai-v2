@@ -1,8 +1,9 @@
 """Gymnasium env for EoSD on the engine in lib/th06 (see th06_engine.py).
 
-One episode is one stage, started like the game's stage practice (Lunatic, Reimu A). The engine keeps
-its state in globals, so there is one engine per process: every TouhouGym in a process shares it, and
-only the env that reset last may step.
+One episode is one stage, started like the game's stage practice (Lunatic, Reimu A). Stage 0 is a
+generated stage (stage_gen.py): every episode a new one, drawn from the env's seeded generator. The
+engine keeps its state in globals, so there is one engine per process: every TouhouGym in a process
+shares it, and only the env that reset last may step.
 """
 import math
 import random
@@ -12,6 +13,7 @@ import gymnasium
 from gymnasium import spaces
 import numpy as np
 
+import stage_gen
 import th06_engine
 from th06_engine import Engine, IN_GAME, PLAYER_DEAD
 from gym_utils import closest_entity, bullet_intersects_hitbox, GAME_WIDTH, GAME_HEIGHT
@@ -81,6 +83,7 @@ DIALOGUE_MAX_FRAMES = 3600   # one dialogue or stage-result script, with skip he
 
 _engine = None
 _engine_owner = None
+_original_volleys = None  # signatures of the original stages' volleys, which generated stages avoid
 
 
 def _get_engine(game_path, render):
@@ -145,6 +148,8 @@ class TouhouGym(gymnasium.Env):
             score_reward_cap=None,
             danger_weighted_score=False,
             bomb_penalty=BOMB_PENALTY,
+            generated_hosts=None,
+            generated_seed=None,
     ):
         """
         lives: hits the episode survives before it ends. 0 = invincible (the episode never ends on a
@@ -152,6 +157,10 @@ class TouhouGym(gymnasium.Env):
         lives to spare costs hit_penalty; the hit that ends the episode costs fatal_hit_penalty.
 
         disable_render: run without a window. With a window, fps_limit paces the game unless unlock_fps.
+
+        stage_num / stages: 1-6 are the game's stages, 0 (stage_gen.GENERATED_STAGE) a generated stage, a
+        new one every episode, on a host stage drawn from generated_hosts (default 1-6); generated_seed
+        fixes which one (the stage_seed of an episode's info).
         """
         self.disable_render = disable_render
         self.lives = int(lives)
@@ -195,6 +204,9 @@ class TouhouGym(gymnasium.Env):
         else:
             self.stage_num = stage_num
 
+        self.generated_hosts = tuple(generated_hosts) if generated_hosts else stage_gen.HOST_STAGES
+        self.generated_seed = generated_seed
+        self.generated = None  # the GeneratedStage being played, if any
         self.quit_requested = False
         # False while something else owns the game's lives (replay playback, see replay_demos.py)
         self.control_lives = True
@@ -254,7 +266,8 @@ class TouhouGym(gymnasium.Env):
         self.expected_lives = self._initial_lives()
         if seed is None:
             seed = int(self.np_random.integers(0, 1 << 16))
-        self.engine.start_game(self.stage_num, DIFFICULTY, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
+        game_stage = self._load_stage()
+        self.engine.start_game(game_stage, DIFFICULTY, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
                                seed=seed)
 
         # Fast-forward past the empty stretch before the first enemy
@@ -267,6 +280,25 @@ class TouhouGym(gymnasium.Env):
 
         self._reset_counters(self.engine.state())
         self.next_frame_time = time.perf_counter()
+
+    def _load_stage(self):
+        """Put a generated stage in place of its host's scripts (or remove the last one); returns the stage
+        number to start."""
+        global _original_volleys
+        if self.stage_num != stage_gen.GENERATED_STAGE:
+            if self.generated is not None:
+                self.engine.clear_file_overrides()
+                self.generated = None
+            return self.stage_num
+        if _original_volleys is None:
+            _original_volleys = stage_gen.original_volley_signatures(
+                self.engine.read_game_file(f'ecldata{s}.ecl') for s in range(1, 8))
+        stage_seed = int(self.np_random.integers(0, 1 << 31)) if self.generated_seed is None else self.generated_seed
+        self.generated = stage_gen.generate_stage(stage_seed, self.generated_hosts, _original_volleys)
+        self.engine.clear_file_overrides()
+        self.engine.set_file_override(self.generated.ecl_name, self.generated.ecl)
+        self.engine.set_file_override(self.generated.msg_name, self.generated.msg)
+        return self.generated.host
 
     @staticmethod
     def _zero_terms():
@@ -496,6 +528,9 @@ class TouhouGym(gymnasium.Env):
             # episode tags for per-stage / per-env-type aggregation
             'stage': self.stage_num,
             'lives': self.lives,
+            # generated stages (stage 0): the stage's seed (stage_gen.generate_stage) and its host stage
+            'stage_seed': self.generated.seed if self.generated else -1,
+            'host_stage': self.generated.host if self.generated else self.stage_num,
             # this step's reward broken down by term
             'step_reward': dict(self.step_reward),
         }

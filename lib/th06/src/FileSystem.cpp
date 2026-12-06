@@ -2,6 +2,8 @@
 #include <cstring>
 #include <string>
 extern std::string g_HeadlessBaseDir;
+// th06_headless.cpp: data the caller put in place of a game file (a generated stage's ECL), or NULL.
+unsigned char *HeadlessOverrideFile(const char *entryname, size_t *size);
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -88,6 +90,21 @@ u8 *FileSystem::OpenPath(const char *filepath, int isExternalResource)
     i32 pbg3Idx;
 
     entryIdx = -1;
+#ifdef TH06_HEADLESS
+    {
+        const char *base = std::strrchr(filepath, '/');
+        base = base != NULL ? base + 1 : filepath;
+        const char *base2 = std::strrchr(base, '\\');
+        base = base2 != NULL ? base2 + 1 : base;
+        size_t overrideSize;
+        data = HeadlessOverrideFile(base, &overrideSize);
+        if (data != NULL)
+        {
+            g_LastFileSize = (u32)overrideSize;
+            return data;
+        }
+    }
+#endif
     if (isExternalResource == 0)
     {
         entryname = std::strrchr(filepath, '\\');

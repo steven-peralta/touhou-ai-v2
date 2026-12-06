@@ -59,6 +59,9 @@ class EpisodeCollector:
         trace = np.array(self._score_trace[i], dtype=np.float64)
         episode = {key: float(info.get(key, 0)) for key in EPISODE_METRICS}
         episode['total'] = float(sum(info.get(f'reward_{term}', 0.0) for term in REWARD_TERMS))
+        # which generated stage it was (stage 0; -1 otherwise): replay it with stage_gen.py --seed
+        episode['stage_seed'] = int(info.get('stage_seed', -1))
+        episode['host_stage'] = int(info.get('host_stage', 0))
         window = self.window_steps
         if len(trace) >= window:
             sums = np.convolve(trace, np.ones(window), mode='valid')
@@ -126,13 +129,15 @@ def make_env_fn(stage, lives, game_res_path, action_repeat, reward_kwargs):
 
 
 def run_stage(model, stage, n_episodes, n_envs, frame_stack_size, action_repeat, lives, game_res_path,
-              reward_kwargs, env_fn_factory=make_env_fn, vec_env_cls=SubprocVecEnv):
+              reward_kwargs, env_fn_factory=make_env_fn, vec_env_cls=SubprocVecEnv, seed=None):
     n_envs = max(1, min(n_envs, n_episodes))
     env_fn = env_fn_factory(stage, lives, game_res_path, action_repeat, reward_kwargs)
     kwargs = {'start_method': 'spawn'} if vec_env_cls is SubprocVecEnv else {}
     env = vec_env_cls([env_fn for _ in range(n_envs)], **kwargs)
     env = VecFrameStack(env, n_stack=frame_stack_size)
     env = VecMonitor(env, info_keywords=EPISODE_METRICS + EPISODE_TAGS)
+    if seed is not None:
+        env.seed(seed)  # env i: seed + i, so a report can be repeated on the same (generated) stages
     collector = EpisodeCollector(n_envs, window_steps=FRAMES_PER_SECOND // max(action_repeat, 1))
     try:
         evaluate_policy(model, env, n_eval_episodes=n_episodes, deterministic=False, callback=collector)
@@ -169,6 +174,7 @@ def reward_report(
         model=None,
         env_fn_factory=make_env_fn,
         vec_env_cls=SubprocVecEnv,
+        seed=None,
         **reward_kwargs,
 ):
     if model is None:
@@ -182,6 +188,7 @@ def reward_report(
         action_repeat=action_repeat,
         frame_stack=frame_stack_size,
         deterministic=False,
+        seed=seed,
         **reward_kwargs,
     )
     print(f"Reward report for {load_from_checkpoint}: {n_episodes} stochastic episodes per stage on stages {list(stages)}, "
@@ -193,7 +200,7 @@ def reward_report(
     for stage in stages:
         stage_started = time.time()
         episodes = run_stage(model, stage, n_episodes, n_envs, frame_stack_size, action_repeat, lives, game_res_path,
-                             reward_kwargs, env_fn_factory, vec_env_cls)
+                             reward_kwargs, env_fn_factory, vec_env_cls, seed)
         row = {'stage': stage, **summarize(episodes)}
         rows.append(row)
         per_episode[str(stage)] = episodes
