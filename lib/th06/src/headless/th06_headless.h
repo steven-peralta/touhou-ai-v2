@@ -97,6 +97,10 @@ int th06_stage_end_info(int stage, th06_stage_end *out);
 void th06_get_state(th06_state *out);
 int th06_data_version(void); // 0x102, or 0x100 when 1.00 data was loaded
 void th06_set_lives(int lives);
+// on = 0: a respawn leaves the bomb stock as it is, so a game has one stock (what it started with plus
+// bomb items) however often the player is hit. on = 1: the original's refill to 3 at every respawn; this
+// is the state after th06_init, and th06_start_replay sets it again (a replay needs the original's rules).
+void th06_set_bomb_refill(int on);
 int th06_get_bullets(float *out, int max_rows);
 int th06_get_lasers(float *out, int max_rows);
 int th06_get_enemies(float *out, int max_rows);

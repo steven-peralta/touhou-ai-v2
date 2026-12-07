@@ -22,6 +22,10 @@
 #include "i18n.hpp"
 #include "utils.hpp"
 
+#ifdef TH06_HEADLESS
+extern bool g_HeadlessBombRefill; // headless/th06_headless.cpp
+#endif
+
 Player g_Player;
 
 static const CharacterData g_CharData[4] = {
@@ -252,6 +256,13 @@ ChainCallbackResult Player::OnUpdate(Player *p)
                 {
                     g_GameManager.livesRemaining--;
                     g_Gui.flags.flag0 = 2;
+#ifdef TH06_HEADLESS
+                    if (!g_HeadlessBombRefill)
+                    {
+                        // th06_set_bomb_refill(0): the stock is not refilled, the game goes on with what is left
+                    }
+                    else
+#endif
                     if (g_GameManager.difficulty < 4 && g_GameManager.isInPracticeMode == 0)
                     {
                         g_GameManager.bombsRemaining = g_Supervisor.defaultConfig.bombCount;

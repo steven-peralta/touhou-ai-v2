@@ -61,7 +61,7 @@ HITBOX_SCALE = 32.0
 SCORE_REWARD_SCALE = 0.1
 HIT_PENALTY = 2.0          # per hit that leaves lives to spare (invincible envs: every hit)
 FATAL_HIT_PENALTY = 5.0    # for the hit that ends the episode in envs with finite lives
-BOMB_PENALTY = 1.0         # per bomb used (every hit refills the stock to 3, so bombs are otherwise free)
+BOMB_PENALTY = 1.0         # per bomb used
 MAX_BOMBS = 8              # the engine caps the stock at 8
 INVULNERABLE_FRAMES = 360  # longest invulnerability (ReimuA/MarisaB bombs; respawns grant 240)
 INVINCIBLE_LIVES = 8       # engine lives pinned in invincible envs (the engine's own cap, so the HUD can draw it)
@@ -148,6 +148,7 @@ class TouhouGym(gymnasium.Env):
             score_reward_cap=None,
             danger_weighted_score=False,
             bomb_penalty=BOMB_PENALTY,
+            bomb_refill=False,
             generated_hosts=None,
             generated_seed=None,
     ):
@@ -155,6 +156,11 @@ class TouhouGym(gymnasium.Env):
         lives: hits the episode survives before it ends. 0 = invincible (the episode never ends on a
         hit), 1 = mortal (the first hit ends it), N = the N-th hit ends it. Each hit that leaves
         lives to spare costs hit_penalty; the hit that ends the episode costs fatal_hit_penalty.
+
+        bomb_refill: False = an episode has one bomb stock, the 3 it starts with plus the bomb items it
+        picks up, whatever the lives budget: a hit does not bring bombs back. That is what a one-life
+        episode (the eval) has, so invincible envs train on the same budget. True = the game's rule, the
+        stock is set to 3 at every respawn; an invincible env then has 3 more bombs after each hit.
 
         disable_render: run without a window. With a window, fps_limit paces the game unless unlock_fps.
 
@@ -175,6 +181,7 @@ class TouhouGym(gymnasium.Env):
         self.score_reward_cap = score_reward_cap
         self.danger_weighted_score = danger_weighted_score
         self.bomb_penalty = bomb_penalty
+        self.bomb_refill = bool(bomb_refill)
         self.expected_lives = self._initial_lives()
 
         def box(*shape):
@@ -267,6 +274,7 @@ class TouhouGym(gymnasium.Env):
         if seed is None:
             seed = int(self.np_random.integers(0, 1 << 16))
         game_stage = self._load_stage()
+        self.engine.set_bomb_refill(self.bomb_refill)
         self.engine.start_game(game_stage, DIFFICULTY, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
                                seed=seed)
 
@@ -473,7 +481,7 @@ class TouhouGym(gymnasium.Env):
             else:
                 terms['hits'] = -self.hit_penalty
 
-        # Bomb cost: hits refill the stock, so without a price bombing is close to free
+        # Bomb cost, on top of the stock being limited (see bomb_refill)
         bombs = state.bombs_used - self.last_bombs_used
         self.last_bombs_used = state.bombs_used
         if bombs > 0:
