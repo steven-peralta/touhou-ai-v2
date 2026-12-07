@@ -40,6 +40,30 @@ CENTER_X = FIELD_W / 2
 GENERATED_STAGE = 0  # the stage number envs and logs use for generated stages
 HOST_STAGES = (1, 2, 3, 4, 5, 6)
 
+POWER_PER_DIFFICULTY = 0.25
+COUNT_PER_DIFFICULTY = 0.25
+TEMPO_PER_DIFFICULTY = 0.4
+LIFE_PER_DIFFICULTY = 1.0
+TIMER_PER_DIFFICULTY = 0.5
+LENGTH_PER_DIFFICULTY = 0.4
+GAP_PER_DIFFICULTY = 0.4
+
+
+def difficulty_scales(difficulty):
+    """What a difficulty stretches, each as a factor that is 1.0 at difficulty 1.0 (the stage of a seed is
+    then exactly what it was before there was a difficulty). Above 1 the patterns get faster bullets and
+    wider ranges (power), more bullets in every volley (count) and shorter rests between their cycles
+    (tempo), the bosses more life and more time per phase, the fairy part gets longer and its waves closer
+    together; below 1 the reverse."""
+    x = float(difficulty) - 1.0
+    return dict(power=min(max(1.0 + POWER_PER_DIFFICULTY * x, 0.4), 2.2),
+                count=min(max(1.0 + COUNT_PER_DIFFICULTY * x, 0.5), 2.0),
+                tempo=min(max(1.0 + TEMPO_PER_DIFFICULTY * x, 0.5), 3.0),
+                life=max(1.0 + LIFE_PER_DIFFICULTY * x, 0.4),
+                timer=max(1.0 + TIMER_PER_DIFFICULTY * x, 0.6),
+                length=max(1.0 + LENGTH_PER_DIFFICULTY * x, 0.5),
+                gap=max(1.0 + GAP_PER_DIFFICULTY * x, 0.5))
+
 ITEM_RANDOM, ITEM_NONE, ITEM_POWER, ITEM_POINT, ITEM_POWER_BIG = -1, -2, 0, 1, 2
 
 
@@ -127,10 +151,12 @@ _REL_ANGLE = 'rel'   # marks a bullet whose angle1 is relative to the drift angl
 class PatternMaker:
     """Pattern families. power ~ 1 for a fairy, 2-3 for boss layers; it scales counts and speeds."""
 
-    def __init__(self, rng, forbidden=frozenset()):
+    def __init__(self, rng, forbidden=frozenset(), count=1.0, tempo=1.0):
         self.rng = rng
         self.forbidden = forbidden
         self.rerolls = 0
+        self.count = count   # multiplies the bullets of every volley
+        self.tempo = tempo   # divides the rest between two cycles of a pattern
 
     # helpers
     def _sprite(self, large_ok=True):
@@ -143,6 +169,8 @@ class PatternMaker:
 
     def _bullet(self, op, sprite, color, c1, c2, s1, s2, a1, a2, flags, rel=False):
         """A bullet event, re-rolled (counts nudged) while its shape matches an original volley."""
+        if self.count != 1.0:
+            c1 = max(1, round(c1 * self.count))
         for _ in range(8):
             if bullet_signature(op, sprite, c1, c2, s1, s2, a2, flags) not in self.forbidden:
                 break
@@ -161,7 +189,11 @@ class PatternMaker:
         r = self.rng
         families = families or (BOSS_FAMILIES if boss else FAIRY_FAMILIES)
         family = r.choice(families)
-        return getattr(self, 'p_' + family)(power, boss)
+        pattern = getattr(self, 'p_' + family)(power, boss)
+        if self.tempo != 1.0 and family != 'laser_fence':   # a laser is still there long after its event
+            active = max((ev.t for ev in pattern.events), default=0)
+            pattern.cycle = active + max(int((pattern.cycle - active) / self.tempo), 1)
+        return pattern
 
     # families -----------------------------------------------------------------
     def p_spiral(self, power, boss):
@@ -485,14 +517,15 @@ class GeneratedStage:
 
 
 class StageBuilder:
-    def __init__(self, rng, host, forbidden):
+    def __init__(self, rng, host, forbidden, difficulty=1.0):
         self.rng = rng
         self.host = host
+        self.scale = difficulty_scales(difficulty)
         self.kinds, self.bosses = POOL[host]
-        self.patterns = PatternMaker(rng, forbidden)
+        self.patterns = PatternMaker(rng, forbidden, self.scale['count'], self.scale['tempo'])
         self.subs = []
         self.timeline = Timeline()
-        self.description = {'host_stage': host, 'waves': [], 'bosses': []}
+        self.description = {'host_stage': host, 'difficulty': float(difficulty), 'waves': [], 'bosses': []}
 
     def new_sub(self):
         self.subs.append(None)
@@ -572,9 +605,9 @@ class StageBuilder:
         big = kind.big
         n = r.randint(1, 3) if big else r.randint(3, 10)
         entry = r.choice(('top', 'top', 'side'))
-        pattern = self.patterns.make(power=1.6 if big else 0.6)
+        pattern = self.patterns.make(power=(1.6 if big else 0.6) * self.scale['power'])
         if not big:  # small fairies shoot sparser
-            pattern.cycle = int(pattern.cycle * r.uniform(1.2, 2.0))
+            pattern.cycle = int(pattern.cycle * r.uniform(1.2, 2.0) / self.scale['gap'])
         path = self.fairy_path(entry)
         fire_start, fire_end = path['fire']
         both_sides = r.random() < 0.4
@@ -622,7 +655,7 @@ class StageBuilder:
             spell_name = None
             if spell:
                 spell_name = f'Random Sign "{_spell_word(r)} {self.rng.randint(1, 99)}"'
-            power = 2.0 + 0.6 * spell + 0.3 * (len(phases) > 3)
+            power = (2.0 + 0.6 * spell + 0.3 * (len(phases) > 3)) * self.scale['power']
             layers = [self.patterns.make(power / max(1, n_layers - 0.5), boss=True) for _ in range(n_layers)]
             self.set_sub(phase_ids[i], self.boss_phase(kind, i, len(phases), spell, spell_name, layers, nxt, last,
                                                        bounds, previous_spell=i > 0 and phases[i - 1][0]))
@@ -650,8 +683,8 @@ class StageBuilder:
 
     def boss_phase(self, kind, index, n_phases, spell, spell_name, layers, nxt, last, bounds, previous_spell):
         r = self.rng
-        life = r.randint(700, 1300) if spell else r.randint(3500, 6500)
-        timer = r.randint(1500, 2400) if spell else r.randint(1500, 2100)
+        life = int((r.randint(700, 1300) if spell else r.randint(3500, 6500)) * self.scale['life'])
+        timer = int((r.randint(1500, 2400) if spell else r.randint(1500, 2100)) * self.scale['timer'])
         items = []
         if previous_spell:
             items.append((0, 'spellcardend', ()))
@@ -692,7 +725,7 @@ class StageBuilder:
     def build(self, midboss_chance=0.7):
         r = self.rng
         t = r.randint(60, 120)
-        length = r.randint(3000, 5000)
+        length = int(r.randint(3000, 5000) * self.scale['length'])
         mid_at = length // 2 if r.random() < midboss_chance else None
         while t < length:
             if mid_at is not None and t >= mid_at:
@@ -702,7 +735,7 @@ class StageBuilder:
                     phases.append((True, r.randint(1, 2)))
                 t = self.boss(t + 180, kind, phases, midboss=True) + 60
                 mid_at = None
-            t = self.add_wave(t) + r.randint(60, 200)
+            t = self.add_wave(t) + int(r.randint(60, 200) / self.scale['gap'])
         # the boss: 3-5 phases alternating non-spells and spell cards (characters without spell cards
         # get non-spells only)
         kind = r.choice(self.bosses)
@@ -741,11 +774,12 @@ def stage_end_msg():
     return ecl.assemble_msg([[(0, ecl.MSG_STAGE_END, b'')] for _ in range(20)])
 
 
-def generate_stage(seed, hosts=HOST_STAGES, forbidden=frozenset()):
-    """The stage for seed: host stage, ECL and MSG bytes and a description."""
+def generate_stage(seed, hosts=HOST_STAGES, forbidden=frozenset(), difficulty=1.0):
+    """The stage for seed (and difficulty, see difficulty_scales): host stage, ECL and MSG bytes and a
+    description."""
     rng = random.Random(seed)
     host = rng.choice(tuple(hosts))
-    builder = StageBuilder(rng, host, forbidden)
+    builder = StageBuilder(rng, host, forbidden, difficulty)
     data = builder.build()
     builder.description['rerolled_volleys'] = builder.patterns.rerolls
     return GeneratedStage(seed, host, data, stage_end_msg(), builder.description)
@@ -757,7 +791,7 @@ def _load_originals(engine):
     return original_volley_signatures(engine.read_game_file(f'ecldata{s}.ecl') for s in range(1, 8))
 
 
-def simulate(stage, game_dir, max_frames=60 * 60 * 6, seed=0, real_stage=None, shoot=False):
+def simulate(stage, game_dir, max_frames=60 * 60 * 10, seed=0, real_stage=None, shoot=False):
     """Play the stage (or the original stage real_stage) headless, invincible; report its length, the
     bullets on screen and the hits taken by a player who never moves (or, with shoot, who keeps shooting
     from under the nearest enemy)."""
@@ -802,13 +836,13 @@ def simulate(stage, game_dir, max_frames=60 * 60 * 6, seed=0, real_stage=None, s
 
 
 def _check_one(job):
-    seed, hosts, game_dir, forbidden = job
-    stage = generate_stage(seed, hosts, forbidden)
+    seed, hosts, game_dir, forbidden, difficulty = job
+    stage = generate_stage(seed, hosts, forbidden, difficulty)
     copied = len(original_volley_signatures([stage.ecl]) & forbidden)
     return seed, stage.host, copied, simulate(stage, game_dir, seed=seed), simulate(stage, game_dir, seed=seed, shoot=True)
 
 
-def check(seeds, hosts, game_dir, workers=4):
+def check(seeds, hosts, game_dir, workers=4, difficulty=1.0):
     """Generate and play the stages for seeds (a still player, then a shooting one); False if one copies
     an original volley's shape or does not end on its own."""
     from concurrent.futures import ProcessPoolExecutor
@@ -819,7 +853,7 @@ def check(seeds, hosts, game_dir, workers=4):
     print(f'{"seed":>6} {"host":>4} {"copied":>6}  still player: {"end":<8} {"s":>5} {"hits/min":>8} {"bullets":>7}'
           f'  shooting player: {"end":<8} {"s":>5} {"hits/min":>8}')
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn')) as pool:
-        for seed, host, copied, still, shooting in pool.map(_check_one, [(s, hosts, game_dir, forbidden) for s in seeds]):
+        for seed, host, copied, still, shooting in pool.map(_check_one, [(s, hosts, game_dir, forbidden, difficulty) for s in seeds]):
             print(f'{seed:>6} {host:>4} {copied:>6}  {"":14}{still["result"]:<8} {still["seconds"]:>5} '
                   f'{still["hits_per_minute"]:>8} {still["mean_bullets"]:>7}  {"":17}{shooting["result"]:<8} '
                   f'{shooting["seconds"]:>5} {shooting["hits_per_minute"]:>8}', flush=True)
@@ -833,6 +867,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--hosts', default=None, help='host stages to draw from, e.g. 1,2,3 (default 1-6)')
+    parser.add_argument('--difficulty', type=float, default=1.0, help='1.0 = as generated before there was a '
+                        'setting; higher = denser and faster patterns, longer boss phases, a longer stage')
     parser.add_argument('--game', default=os.path.join(os.path.dirname(__file__), '..', 'res', 'game'))
     parser.add_argument('--simulate', action='store_true', help='run it without input (invincible) and report')
     parser.add_argument('--shoot', action='store_true', help='with --simulate: keep shooting from under the enemies')
@@ -843,7 +879,7 @@ def main():
     args = parser.parse_args()
     hosts = tuple(int(s) for s in args.hosts.split(',')) if args.hosts else HOST_STAGES
     if args.check:
-        raise SystemExit(0 if check(range(args.seed, args.seed + args.check), hosts, args.game) else 1)
+        raise SystemExit(0 if check(range(args.seed, args.seed + args.check), hosts, args.game, difficulty=args.difficulty) else 1)
     # The env avoids the original volleys' shapes; so does this, to describe the same stage.
     forbidden = frozenset()
     if os.path.isdir(args.game):
@@ -851,7 +887,7 @@ def main():
         forbidden = _load_originals(Engine(args.game, render=args.watch))
     else:
         print(f'warning: no game data in {args.game}; volleys are not checked against the original stages')
-    stage = generate_stage(args.seed, hosts, forbidden)
+    stage = generate_stage(args.seed, hosts, forbidden, args.difficulty)
     print(json.dumps(stage.description, indent=1))
     if args.disasm:
         print(ecl.disassemble(stage.ecl))
@@ -860,7 +896,8 @@ def main():
     if args.watch:
         from touhou_gym import TouhouGym
         env = TouhouGym(game_path=args.game, stage_num=GENERATED_STAGE, disable_render=False, fps_limit=60,
-                        unlock_fps=False, lives=3, generated_hosts=hosts, generated_seed=args.seed)
+                        unlock_fps=False, lives=3, generated_hosts=hosts, generated_seed=args.seed,
+                        generated_difficulty=args.difficulty)
         env.reset(seed=args.seed)
         while not env.quit_requested:
             _, _, terminated, _, _ = env.step(env.human_action())

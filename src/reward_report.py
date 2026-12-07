@@ -62,6 +62,7 @@ class EpisodeCollector:
         # which generated stage it was (stage 0; -1 otherwise): replay it with stage_gen.py --seed
         episode['stage_seed'] = int(info.get('stage_seed', -1))
         episode['host_stage'] = int(info.get('host_stage', 0))
+        episode['stage_difficulty'] = float(info.get('stage_difficulty', 0.0))
         window = self.window_steps
         if len(trace) >= window:
             sums = np.convolve(trace, np.ones(window), mode='valid')

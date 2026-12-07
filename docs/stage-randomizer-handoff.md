@@ -79,7 +79,7 @@ These are mine. The owner did not choose them, so change any of them if they dis
 - **The eval seed is off by default.** Without `--eval-seed` every eval plays new stages, which is
   noisier. With it, every eval at every checkpoint plays the same stages, which is the setting for
   comparing checkpoints.
-- **Difficulty is not tuned** (see below).
+- **Difficulty was not tuned** when this was written. Since 2026-12-07 there is `--generated-difficulty` (README, "Generated stages"): 1.0 is the stage described here, 3.0 costs a trained policy about what stage 6 does.
 
 ## How it was verified
 

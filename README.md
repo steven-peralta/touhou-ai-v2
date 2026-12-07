@@ -163,11 +163,26 @@ python src/main.py --train ... --train-stages 1,2,3,4,5 --eval-stages 0 --eval-s
 python src/stage_gen.py --seed 1742692732 --watch    # play a stage yourself (the stage_seed of an episode)
 python src/stage_gen.py --seed 1742692732            # what is in it (waves, bosses, patterns)
 python src/stage_gen.py --check 20                   # self-test: 20 stages, played without and with shooting
+python src/main.py --train ... --train-stages 0,1,2,3,4,5 --lives 1 --generated-difficulty 1:3   # one-life training, generated stages of mixed difficulty
 ```
 
 Metrics for generated stages are logged as stage 0 (`..._stage0`), and every episode's info carries `stage_seed` and `host_stage`; the reward report's JSON lists them per episode. `--eval-seed N` reseeds the eval envs (env i: N + i) before every eval, so each eval plays the same generated stages with the same game seeds and evals at different checkpoints compare like for like; without it every eval plays new ones. The seed fixes the stage completely: `stage_gen.generate_stage(seed)` always gives the same stage.
 
-Difficulty, measured on 24 generated stages against the six real ones by a player who never moves (invincible): 4.0-8.6 hits per minute (real stages 7.5-8.9) with 43-97 bullets on screen on average (real 52-150). Generated stages are on average somewhat easier to stand still in than the real ones; nobody has measured how hard they are to play well.
+Difficulty, measured on 24 generated stages against the six real ones by a player who never moves (invincible): 4.0-8.6 hits per minute (real stages 7.5-8.9) with 43-97 bullets on screen on average (real 52-150). Generated stages are on average somewhat easier to stand still in than the real ones.
+
+`--generated-difficulty D` (env `GENERATED_DIFFICULTY`, default 1.0; `stage_gen.py --difficulty D`) makes them harder: above 1 every volley has more bullets, patterns rest less between cycles, bullets are faster, boss phases have more life and time, and the fairy part is longer with its waves closer together (`difficulty_scales` in `src/stage_gen.py`). At 1.0 a seed gives exactly the stage it gave before the setting existed; at another difficulty the same seed gives a different stage. `LOW:HIGH` draws a difficulty from that range for every episode (the episode's is in `info['stage_difficulty']`), so one run can train on easy and hard stages at once. Measured on 2026-12-07 with a policy trained for 81M steps on stages 1-5 (sampled actions, 16 episodes per row, one bomb stock per episode):
+
+| | one-life clears | length (invincible) | hits + bombs per run | per minute |
+|---|---|---|---|---|
+| difficulty 1 | 11/16 | 2.1 min | 2.8 | 1.4 |
+| difficulty 2 | 4/16 | 3.0 min | 4.4 | 1.5 |
+| difficulty 3 | 1/16 | 4.6 min | 9.3 | 2.0 |
+| stage 1 | 13/16 | | | |
+| stage 2 | 9/16 | | | |
+| stage 3 | 2/16 | | | |
+| stage 6 | 0/40 | 4.9 min | 10.8 | 2.2 |
+
+So 1 is about as hard as stage 1, 2 lies between stages 2 and 3, and 3 is close to stage 6. On one life the same policy reaches the end of stages 1 and 2 in most games but only 46%, 41% and 38% of the way through stages 3, 4 and 5 (median), so one-life training on the real stages alone rarely gets to their bosses.
 
 ### Bombs
 
