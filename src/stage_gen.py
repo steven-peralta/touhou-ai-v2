@@ -71,6 +71,9 @@ def difficulty_scales(difficulty):
                 gap=max(1.0 + GAP_PER_DIFFICULTY * x, 0.5))
 
 ITEM_RANDOM, ITEM_NONE, ITEM_POWER, ITEM_POINT, ITEM_POWER_BIG = -1, -2, 0, 1, 2
+# A spell card's aura is three effects, and an enemy holds 12 for its whole life (Enemy::effectArray; one more
+# crashes the engine): the first four cards of a boss get the aura.
+MAX_CARD_AURAS = 4
 
 
 # --- the pool: what each host stage can draw (anm script indices and hitboxes from its own scripts) ---
@@ -895,6 +898,7 @@ class StageBuilder:
         end = self.new_sub()
         bounds = (r.uniform(32, 64), r.uniform(40, 64), r.uniform(320, 352), r.uniform(120, 176))
         info = dict(name=kind.name, at=start, midboss=midboss, phases=[])
+        cards = 0
         for i, (spell, n_layers) in enumerate(phases):
             nxt = phase_ids[i + 1] if i + 1 < len(phases) else end
             last = i + 1 == len(phases)
@@ -904,7 +908,9 @@ class StageBuilder:
             power = (2.0 + 0.6 * spell + 0.3 * (len(phases) > 3)) * self.scale['power']
             layers = [self.patterns.make(power / max(1, n_layers - 0.5), boss=True) for _ in range(n_layers)]
             self.set_sub(phase_ids[i], self.boss_phase(kind, i, len(phases), spell, spell_name, layers, nxt, last,
-                                                       bounds, previous_spell=i > 0 and phases[i - 1][0], share=share))
+                                                       bounds, previous_spell=i > 0 and phases[i - 1][0], share=share,
+                                                       aura=cards < MAX_CARD_AURAS))
+            cards += bool(spell)
             info['phases'].append(dict(spell=spell_name, patterns=[dict(family=p.family, **p.params) for p in layers]))
         anim = [(0, 'anmsetposes', kind.poses)] if kind.poses else [(0, 'anmsetmain', (kind.anm,))]
         self.set_sub(spawn, _make_sub([
@@ -928,7 +934,7 @@ class StageBuilder:
         return start + 2
 
     def boss_phase(self, kind, index, n_phases, spell, spell_name, layers, nxt, last, bounds, previous_spell,
-                   share=1.0):
+                   share=1.0, aura=True):
         r = self.rng
         life = int((r.randint(700, 1300) if spell else r.randint(3500, 6500)) * self.scale['life'] * share)
         timer = int((r.randint(1500, 2400) if spell else r.randint(1500, 2100)) * self.scale['timer'] * share)
@@ -945,7 +951,7 @@ class StageBuilder:
             name = spell_name.encode('ascii')[:33].ljust(34, b'\0')
             card_id = r.randrange(64)
             items += [(0, 'spellcardstart', (kind.card_sprite, card_id, name))]
-            for c in range(3):
+            for c in range(3 if aura else 0):
                 items.append((c * 20, 'spellcardeffect', (c, -0.3, -0.7, -0.3, 48.0)))
         items.append((60, 'enemyflagcantakedamage', (1,)))
         cycle = max(p.cycle for p in layers)
@@ -1050,6 +1056,7 @@ def simulate(stage, game_dir, max_frames=60 * 60 * 15, seed=0, real_stage=None, 
     """Play the stage (or the original stage real_stage) headless, invincible; report its length, the
     bullets on screen and the hits taken by a player who never moves (or, with shoot, who keeps shooting
     from under the nearest enemy)."""
+    import numpy as np
     from th06_engine import Engine, IN_GAME
     engine = Engine(game_dir)
     engine.clear_file_overrides()
@@ -1059,6 +1066,10 @@ def simulate(stage, game_dir, max_frames=60 * 60 * 15, seed=0, real_stage=None, 
     engine.start_game(real_stage or stage.host, 3, 0, lives=8, bombs=0, seed=seed)
     frames, peak, bullet_frames = 0, 0, 0
     boss_frames = 0
+    # what the bullets are like, sampled every 6th frame: speeds (a histogram in steps of 0.25 px/frame),
+    # sizes and lasers
+    speed_hist = np.zeros(64, dtype=np.int64)
+    sampled, large, huge, laser_sum, laser_peak, lattice_samples, samples = 0, 0, 0, 0, 0, 0, 0
     result = 'timeout'
     keys = 0
     for frames in range(1, max_frames + 1):
@@ -1080,14 +1091,37 @@ def simulate(stage, game_dir, max_frames=60 * 60 * 15, seed=0, real_stage=None, 
         if engine.state().msg_active and engine.step(256) != IN_GAME:  # skip the original stages' dialogue
             result = 'cleared' if engine.state().in_retry_menu == 0 else 'game over'
             break
-        b = len(engine.bullets())
+        bullets = engine.bullets()
+        b = len(bullets)
         peak = max(peak, b)
         bullet_frames += b
         boss_frames += engine.state().boss_present
+        if frames % 6 == 0:
+            samples += 1
+            if b:
+                speed = np.hypot(bullets[:, 2], bullets[:, 3])
+                speed_hist += np.bincount(np.minimum((speed * 4).astype(np.int64), 63), minlength=64)
+                sampled += b
+                large += int(np.sum(bullets[:, 4] >= 8))
+                huge += int(np.sum(bullets[:, 4] >= 16))
+            lasers = len(engine.lasers())
+            laser_sum += lasers
+            laser_peak = max(laser_peak, lasers)
+            lattice_samples += lasers >= 10
     st = engine.state()
+    cumulative = np.cumsum(speed_hist) / max(sampled, 1)
+
+    def speed_at(q):
+        return round(float(np.searchsorted(cumulative, q) + 1) / 4, 2)
+
+    profile = dict(speed_p50=speed_at(0.5), speed_p90=speed_at(0.9), speed_p99=speed_at(0.99),
+                   fast_share=round(float(speed_hist[18:].sum()) / max(sampled, 1), 3),   # 4.5 px/frame and up
+                   large_share=round(large / max(sampled, 1), 3), huge_share=round(huge / max(sampled, 1), 3),
+                   laser_mean=round(laser_sum / max(samples, 1), 2), laser_peak=laser_peak,
+                   lattice_share=round(lattice_samples / max(samples, 1), 3))   # frames with 10 lasers or more
     return dict(result=result, frames=frames, seconds=round(frames / 60, 1), boss_seconds=round(boss_frames / 60, 1),
                 mean_bullets=round(bullet_frames / frames, 1), peak_bullets=peak, hits=st.misses,
-                hits_per_minute=round(st.misses * 3600 / frames, 2))
+                hits_per_minute=round(st.misses * 3600 / frames, 2), profile=profile)
 
 
 def _check_one(job):
@@ -1116,6 +1150,38 @@ def check(seeds, hosts, game_dir, workers=4, difficulty=1.0):
     return ok
 
 
+def _profile_one(job):
+    seed, hosts, game_dir, forbidden, difficulty, real_stage = job
+    stage = None if real_stage else generate_stage(seed, hosts, forbidden, difficulty)
+    return simulate(stage, game_dir, seed=seed, real_stage=real_stage, shoot=True)
+
+
+def profile(seeds, hosts, game_dir, difficulties, workers=4):
+    """What the bullets are like on the real stages and on generated ones at each difficulty (a shooting,
+    invincible player): how many, how fast, how large, how many lasers."""
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+    from th06_engine import Engine
+    forbidden = _load_originals(Engine(game_dir))
+    seeds = list(seeds)
+    rows = [(f'stage {s}', [(seeds[0], hosts, game_dir, forbidden, 1.0, s)]) for s in HOST_STAGES]
+    rows += [(f'generated, difficulty {d:g}', [(seed, hosts, game_dir, forbidden, d, None) for seed in seeds])
+             for d in difficulties]
+    keys = ('speed_p50', 'speed_p90', 'speed_p99', 'fast_share', 'large_share', 'huge_share', 'laser_mean',
+            'laser_peak', 'lattice_share')
+    print(f'{"":28} {"s":>6} {"hits/min":>8} {"bullets":>7} {"peak":>5} ' + ' '.join(f'{k:>13}' for k in keys))
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn')) as pool:
+        for label, jobs in rows:
+            results = list(pool.map(_profile_one, jobs))
+
+            def mean(get):
+                return sum(get(r) for r in results) / len(results)
+            print(f'{label:28} {mean(lambda r: r["seconds"]):>6.0f} {mean(lambda r: r["hits_per_minute"]):>8.2f} '
+                  f'{mean(lambda r: r["mean_bullets"]):>7.1f} {max(r["peak_bullets"] for r in results):>5} '
+                  + ' '.join(f'{max(r["profile"][k] for r in results) if k == "laser_peak" else mean(lambda r: r["profile"][k]):>13.3g}'
+                             for k in keys), flush=True)
+
+
 def main():
     import json
     import os
@@ -1131,10 +1197,19 @@ def main():
     parser.add_argument('--disasm', action='store_true', help='print the generated ECL')
     parser.add_argument('--check', type=int, metavar='N', help='self-test: generate and play the stages of seeds '
                         '--seed .. --seed+N-1 (exits non-zero if one copies an original volley or never ends)')
+    parser.add_argument('--profile', type=int, metavar='N', help='compare the bullets of the real stages with those '
+                        'of N generated stages (seeds --seed .. --seed+N-1) at each --profile-difficulties')
+    parser.add_argument('--profile-difficulties', default='1,2,3,4', help='for --profile, e.g. 1,3,4')
+    parser.add_argument('--workers', type=int, default=4, help='processes for --check and --profile')
     args = parser.parse_args()
     hosts = tuple(int(s) for s in args.hosts.split(',')) if args.hosts else HOST_STAGES
+    if args.profile:
+        profile(range(args.seed, args.seed + args.profile), hosts, args.game,
+                [float(d) for d in args.profile_difficulties.split(',')], args.workers)
+        return
     if args.check:
-        raise SystemExit(0 if check(range(args.seed, args.seed + args.check), hosts, args.game, difficulty=args.difficulty) else 1)
+        raise SystemExit(0 if check(range(args.seed, args.seed + args.check), hosts, args.game, args.workers,
+                                    args.difficulty) else 1)
     # The env avoids the original volleys' shapes; so does this, to describe the same stage.
     forbidden = frozenset()
     if os.path.isdir(args.game):
