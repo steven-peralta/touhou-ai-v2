@@ -44,7 +44,7 @@ A generated stage has:
 | `lib/th06/src/headless/th06_headless.{h,cpp}` | `th06_set_file_override`, `th06_clear_file_overrides`, `th06_read_game_file`; the `th06_get_state` fix |
 | `src/th06_engine.py` | `set_file_override(name, data)`, `clear_file_overrides()`, `read_game_file(name)` |
 | `src/ecl.py` | ECL/MSG assembler and disassembler: opcode table, argument formats, `Sub`, `Timeline`, variables, bullet flags |
-| `src/stage_gen.py` | the generator: `POOL`, `PatternMaker` (11 pattern families), `StageBuilder`, `generate_stage`, the uniqueness check, `simulate`, the CLI (`--seed --hosts --watch --simulate --shoot --disasm --check N`) |
+| `src/stage_gen.py` | the generator: `POOL`, `PatternMaker` (11 pattern families, and 7 heavy ones above difficulty 1), `StageBuilder`, `generate_stage`, the uniqueness check, `simulate`, the CLI (`--seed --hosts --difficulty --watch --simulate --shoot --disasm --check N --profile N`) |
 | `src/touhou_gym.py` | `_load_stage()`; params `generated_hosts`, `generated_seed`; caches the original volley shapes per process |
 | `src/main.py`, `src/train.py`, `src/callbacks.py`, `src/reward_report.py` | `--generated-hosts` (env `GENERATED_HOSTS`), `--eval-seed` (env `EVAL_SEED`); the eval callback and the reward report reseed their envs with it |
 
@@ -79,7 +79,7 @@ These are mine. The owner did not choose them, so change any of them if they dis
 - **The eval seed is off by default.** Without `--eval-seed` every eval plays new stages, which is
   noisier. With it, every eval at every checkpoint plays the same stages, which is the setting for
   comparing checkpoints.
-- **Difficulty was not tuned** when this was written. Since 2026-12-07 there is `--generated-difficulty` (README, "Generated stages"): 1.0 is the stage described here, 3.0 costs a trained policy about what stage 6 does.
+- **Difficulty was not tuned** when this was written. Since 2026-12-07 there is `--generated-difficulty` (README, "Generated stages"): 1.0 is the stage described here, 3.0 costs a trained policy about what stage 6 does. Since 2026-12-08 a difficulty above 1 also brings in seven heavy pattern families modelled on what stage 6 does (large and fast bullets, aimed bursts with tails, accelerating bullets, dense rings, slow fields, laser lattices), more boss phases (up to 9) and stages that are mostly their boss; 1.0 is unchanged. The owner asked for this after a death analysis of stage 6 (2026-12-08): the agent's losses there are spread over the last boss's nine phases, whose kinds of pattern stages 1-5 hardly contain.
 
 ## How it was verified
 
@@ -143,6 +143,8 @@ image build, and the Runpod pipeline with stage 0.
   in `ecldata1-7`. Before using a new opcode, check its size there.
 - **Variables in float arguments are float-encoded IDs,** for example `float(-10005)` for `VAR_F0`.
   Relative angles go through `mathfloatadd`.
+- **An enemy holds 12 effects for its whole life** (`Enemy::effectArray`), and a spell card's aura (`spellcardeffect`) is three of them: a boss's fifth card with an aura crashes the engine. The generator gives the aura to a boss's first four cards (`MAX_CARD_AURAS`).
+- **`shootoffset` moves where bullets and lasers start** (enemy position + offset) and stays set: `laser_lattice` sets it before every laser and back to zero after the last.
 - **Boss phases** chain through life thresholds, timer and death callbacks. A phase sets
   `enemyflagdeath 2` so the boss survives into the next phase, and the final phase uses 3. The END
   sub clears the flag and kills the boss. If a boss never dies, check the callback sub IDs first;

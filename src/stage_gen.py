@@ -15,6 +15,10 @@ behave like the game's and the observation describes them the same way, but no v
 generate_stage() re-rolls any volley whose shape matches one in the original scripts when it is given
 their signatures (original_volley_signatures()).
 
+A difficulty (difficulty_scales) above 1 makes all of this denser, faster and longer, and brings in the
+heavy families (HEAVY_FAMILIES), more boss phases and stages that are mostly their boss: what the game's
+last stages do and its first five hardly show.
+
 Everything follows from the seed: generate_stage(seed) always gives the same stage, and the env seeds
 the game's own generator separately, as for the real stages.
 
@@ -22,6 +26,7 @@ the game's own generator separately, as for the real stages.
     python src/stage_gen.py --seed 3 --simulate      # run it headless without input, report what happened
     python src/stage_gen.py --seed 3 --watch         # play it in the game window (arrows, Z, X, shift)
     python src/stage_gen.py --check 20               # self-test on seeds 0-19
+    python src/stage_gen.py --profile 32             # the real stages' bullets against generated ones'
 """
 import argparse
 import math
