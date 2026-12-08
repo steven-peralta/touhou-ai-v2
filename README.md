@@ -197,7 +197,7 @@ Measured on 2026-12-08 with a policy trained for 81M steps on stages 1-5 (the ev
 | stage 6 | 0/32 | 4.9 min | 10.8 | 2.2 |
 | difficulty 3 before the heavy families | 0/32 | 4.6 min | 8.3 | 1.8 |
 
-So for a policy that has not trained on them, stage 6 lies between difficulty 2 and 3, and 4 costs almost twice what stage 6 does. Difficulty 1 is unchanged: about as hard as stage 1 (the same policy cleared 11 of 16 on one life with sampled actions on 2026-12-07, against 13, 9 and 2 of 16 on stages 1, 2 and 3). On one life that policy reaches the end of stages 1 and 2 in most games but only 46%, 41% and 38% of the way through stages 3, 4 and 5 (median), so one-life training on the real stages alone rarely gets to their bosses; on generated stages of difficulty 3 the median one-life game has 1,200 frames of boss fight (140 before the short fairy parts).
+So for a policy that has not trained on them, stage 6 lies between difficulty 2 and 3, and 4 costs almost twice what stage 6 does. Difficulty 1 is unchanged: about as hard as stage 1 (the same policy cleared 11 of 16 on one life with sampled actions on 2026-12-07, against 13, 9 and 2 of 16 on stages 1, 2 and 3). On one life that policy reaches the end of stages 1 and 2 in most games but only 46%, 41% and 38% of the way through stages 3, 4 and 5 (median), so one-life training on the real stages alone rarely gets to their bosses; on generated stages of difficulty 3 the median one-life game has 1,200 frames of boss fight (140 with the generator as it was before the heavy families).
 
 ### Bombs
 
