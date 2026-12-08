@@ -153,9 +153,11 @@ An episode is one stage of the original game on Lunatic with Reimu A, started li
 Stage 0 is a stage the agent has never seen: `src/stage_gen.py` writes a new one for every episode, and the engine plays it in place of a host stage's script. The host stage (1-6, drawn at random; `--generated-hosts` limits the choice) supplies the background, the starting power and the pool of characters to fight: its fairy kinds, and as midboss and boss one of its bosses (stage 1 Rumia; 2 Daiyousei, Cirno; 3 Meiling; 4 Koakuma, Patchouli; 5 Sakuya; 6 Sakuya, Remilia). What they do is new:
 
 - fairy waves: a kind from the pool, a formation (lines, mirrored pairs, side entries), a flight path (stop and leave, arcs, straight crossings, wandering) and a pattern;
-- an optional midboss and a boss with 3-5 phases, non-spells alternating with spell cards (named `Random Sign "..."`), each with a life bar, a timer and one or two layered patterns, as in the game.
+- an optional midboss and a boss with 3-5 phases (up to 9 at a higher difficulty, see below), non-spells alternating with spell cards (named `Random Sign "..."`), each with a life bar, a timer and one or two layered patterns, as in the game.
 
 Patterns come from eleven families built on the game's own bullet instructions (spirals, aimed fans, rings, delayed-turn rings, rain with gravity, bouncers, curving flowers, wobbling streams, random-speed clouds, sprays that re-aim at the player, laser fences) with random parameters, so the bullets move like the game's and the observation describes them the same way. None reuses an original pattern: every volley's shape (bullet type, counts, speeds, spread, effect flags) is checked against the 563 shapes in the game's seven stage scripts and nudged when it matches; over 300 generated stages (7,498 volley shapes) none matches. A stage lasts 3-5 minutes when nobody shoots (every boss phase then times out) and 2-3 minutes for a player who keeps shooting.
+
+Above difficulty 1 (see below) a stage also draws from seven heavy families, the kinds of pattern the last stages lean on and stages 1-5 hardly show: comets (an aimed large, fast bullet with sprays fanning out behind it), pinwheels (turning arms of small fans with large bullets on a second wheel), dense aimed rings, lances (large bullets that speed up along their heading to 5-9 px a frame), mine fields (sprays that stop, then drift, until the field is full of slow bullets), scatter (the short bursts a stream of small fairies fires in passing) and laser lattices (10-36 fixed lasers at once, as spokes from the boss, as lanes from above the field or along the sides of a polygon around the boss, with large slow bullets drifting through; every lattice leaves a free gap of 28 px or more on the rows a player uses, measured over 150 of them). They are families with random parameters like the others, and the same check keeps their volleys from matching an original one, so stage 6 stays a stage the agent has not played; but they are modelled on what stage 6 does, so a policy trained on them has seen its kinds of pattern, which stages 1-5 alone do not show.
 
 ```
 python src/main.py --reward-report --load <ckpt>.zip --eval-stages 0 --n-eval-episodes 30 --n-eval-envs 30 --mortal --eval-seed 1
@@ -163,6 +165,7 @@ python src/main.py --train ... --train-stages 1,2,3,4,5 --eval-stages 0 --eval-s
 python src/stage_gen.py --seed 1742692732 --watch    # play a stage yourself (the stage_seed of an episode)
 python src/stage_gen.py --seed 1742692732            # what is in it (waves, bosses, patterns)
 python src/stage_gen.py --check 20                   # self-test: 20 stages, played without and with shooting
+python src/stage_gen.py --profile 32                 # the bullets of the real stages against generated ones at difficulty 1-4
 python src/main.py --train ... --train-stages 0,1,2,3,4,5 --lives 1 --generated-difficulty 1:3   # one-life training, generated stages of mixed difficulty
 ```
 

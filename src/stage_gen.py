@@ -50,6 +50,7 @@ GAP_PER_DIFFICULTY = 0.4
 HEAVY_PER_DIFFICULTY = 0.5    # the heavy families' weight: 0 at difficulty 1, full from difficulty 3
 HEAVY_SHARE = 0.6             # at full weight, this share of the patterns is drawn from the heavy families
 PHASES_PER_DIFFICULTY = 1.5   # extra boss phases: 0 at difficulty 1, 3 at difficulty 3, at most 4
+BOSS_STAGE_SHARE = 0.4        # at full heavy weight, this share of the stages has only a short fairy part
 
 
 def difficulty_scales(difficulty):
@@ -986,6 +987,10 @@ class StageBuilder:
         r = self.rng
         t = r.randint(60, 120)
         length = int(r.randint(3000, 5000) * self.scale['length'])
+        if self.scale['heavy'] > 0 and r.random() < BOSS_STAGE_SHARE * self.scale['heavy']:
+            # a stage that is mostly its boss, as the last stages are: the fight starts after a short fairy part
+            length = int(length * r.uniform(0.2, 0.45))
+            self.description['boss_stage'] = True
         mid_at = length // 2 if r.random() < midboss_chance else None
         while t < length:
             if mid_at is not None and t >= mid_at:
