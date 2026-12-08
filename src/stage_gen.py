@@ -29,7 +29,7 @@ import random
 from dataclasses import dataclass, field
 
 import ecl
-from ecl import (Sub, Timeline, VAR_F0, VAR_F1, VAR_SELF_X, VAR_I0,
+from ecl import (Sub, Timeline, VAR_F0, VAR_F1, VAR_F2, VAR_F3, VAR_SELF_X, VAR_I0, VAR_PLAYER_ANGLE,
                  BULLET_ACCEL, BULLET_CURVE, BULLET_TURN_RELATIVE, BULLET_TURN_AIMED, BULLET_TURN_ABSOLUTE,
                  BULLET_BOUNCE, BULLET_BOUNCE_NO_BOTTOM, BULLET_SPAWN_FAST, BULLET_SPAWN_NORMAL)
 
@@ -47,6 +47,9 @@ LIFE_PER_DIFFICULTY = 1.0
 TIMER_PER_DIFFICULTY = 0.5
 LENGTH_PER_DIFFICULTY = 0.4
 GAP_PER_DIFFICULTY = 0.4
+HEAVY_PER_DIFFICULTY = 0.5    # the heavy families' weight: 0 at difficulty 1, full from difficulty 3
+HEAVY_SHARE = 0.6             # at full weight, this share of the patterns is drawn from the heavy families
+PHASES_PER_DIFFICULTY = 1.5   # extra boss phases: 0 at difficulty 1, 3 at difficulty 3, at most 4
 
 
 def difficulty_scales(difficulty):
@@ -54,9 +57,12 @@ def difficulty_scales(difficulty):
     then exactly what it was before there was a difficulty). Above 1 the patterns get faster bullets and
     wider ranges (power), more bullets in every volley (count) and shorter rests between their cycles
     (tempo), the bosses more life and more time per phase, the fairy part gets longer and its waves closer
-    together; below 1 the reverse."""
+    together; below 1 the reverse. Above 1 the stage also draws from the heavy pattern families (heavy is the
+    chance weight, see HEAVY_FAMILIES) and the boss fights more phases of less life each (phases)."""
     x = float(difficulty) - 1.0
-    return dict(power=min(max(1.0 + POWER_PER_DIFFICULTY * x, 0.4), 2.2),
+    return dict(heavy=min(max(HEAVY_PER_DIFFICULTY * x, 0.0), 1.0),
+                phases=min(max(int(round(PHASES_PER_DIFFICULTY * x)), 0), 4),
+                power=min(max(1.0 + POWER_PER_DIFFICULTY * x, 0.4), 2.2),
                 count=min(max(1.0 + COUNT_PER_DIFFICULTY * x, 0.5), 2.0),
                 tempo=min(max(1.0 + TEMPO_PER_DIFFICULTY * x, 0.5), 3.0),
                 life=max(1.0 + LIFE_PER_DIFFICULTY * x, 0.4),
@@ -151,12 +157,13 @@ _REL_ANGLE = 'rel'   # marks a bullet whose angle1 is relative to the drift angl
 class PatternMaker:
     """Pattern families. power ~ 1 for a fairy, 2-3 for boss layers; it scales counts and speeds."""
 
-    def __init__(self, rng, forbidden=frozenset(), count=1.0, tempo=1.0):
+    def __init__(self, rng, forbidden=frozenset(), count=1.0, tempo=1.0, heavy=0.0):
         self.rng = rng
         self.forbidden = forbidden
         self.rerolls = 0
         self.count = count   # multiplies the bullets of every volley
         self.tempo = tempo   # divides the rest between two cycles of a pattern
+        self.heavy = heavy   # 0..1: how often a pattern comes from the heavy families
 
     # helpers
     def _sprite(self, large_ok=True):
@@ -185,12 +192,15 @@ class PatternMaker:
         ev.t = int(t)
         return ev
 
-    def make(self, power, families=None, boss=False):
+    def make(self, power, families=None, boss=False, big=False):
         r = self.rng
+        # No draw at heavy 0, so that a difficulty 1 stage is what it was before there were heavy families
+        if families is None and self.heavy > 0 and r.random() < HEAVY_SHARE * self.heavy:
+            families = HEAVY_BOSS_FAMILIES if boss else HEAVY_BIG_FAIRY_FAMILIES if big else HEAVY_FAIRY_FAMILIES
         families = families or (BOSS_FAMILIES if boss else FAIRY_FAMILIES)
         family = r.choice(families)
         pattern = getattr(self, 'p_' + family)(power, boss)
-        if self.tempo != 1.0 and family != 'laser_fence':   # a laser is still there long after its event
+        if self.tempo != 1.0 and family not in LASER_FAMILIES:   # a laser is still there long after its event
             active = max((ev.t for ev in pattern.events), default=0)
             pattern.cycle = active + max(int((pattern.cycle - active) / self.tempo), 1)
         return pattern
@@ -445,10 +455,243 @@ class PatternMaker:
         cycle = warn + duration + 16 + r.randint(20, 60)
         return Pattern('laser_fence', cycle, events, 0, dict(lasers=n, sweep=sweep))
 
+    # heavy families: the kinds of pattern the late game leans on (large and fast bullets, aimed bursts with
+    # a tail, bullets that speed up, rings too dense to pass without reading them, fields of slow bullets,
+    # lattices of lasers). Their parameters are drawn like the others', and the same check keeps a volley
+    # from matching an original one.
+    def _aim_cone(self, t, half_width, offset=0.0):
+        """F2 and F3 = the angle to the player (plus offset) minus and plus half_width."""
+        return [Event(t, 'mathfloatadd', (VAR_F2, float(VAR_PLAYER_ANGLE), offset - half_width)),
+                Event(t, 'mathfloatadd', (VAR_F3, float(VAR_PLAYER_ANGLE), offset + half_width))]
+
+    def p_comet(self, power, boss):
+        """Aimed bursts: a large fast bullet with sprays fanning out behind it, each slower and wider."""
+        r = self.rng
+        bursts = r.randint(2, 3 + int(power))
+        gap = r.randint(8, 18)
+        lead = HUGE_SPRITE if r.random() < 0.55 else r.choice(LARGE_SPRITES)
+        lead_color = r.randrange(sprite_colors(lead))
+        lead_speed = min(r.uniform(4.4, 6.2) + 0.2 * power, 7.5)
+        tails = r.randint(2, 4)
+        tail_sprites = [r.choice(LARGE_SPRITES) if j == 0 and r.random() < 0.7 else r.choice(SMALL_SPRITES)
+                        for j in range(tails)]
+        tail_colors = [r.randrange(sprite_colors(sp)) for sp in tail_sprites]
+        per = r.randint(3, 5 + int(power / 2))
+        width0 = r.uniform(0.07, 0.15)
+        growth = r.uniform(1.6, 2.2)
+        drop = r.uniform(0.12, 0.2)
+        wobble = r.uniform(0.0, 0.14)
+        with_lead = r.random() < 0.85
+        flags = self._spawn_flag()
+        events = []
+        for k in range(bursts):
+            t = k * gap
+            offset = r.uniform(-wobble, wobble)
+            if with_lead:
+                events.append(self._at(t, self._bullet('bulletfanaimed', lead, lead_color, 1, 1, lead_speed,
+                                                       lead_speed, offset, 0.0, flags)))
+            for j in range(tails):
+                hi = lead_speed * (1.0 - drop * j)
+                lo = max(hi - r.uniform(0.7, 1.4), 0.8)
+                events += self._aim_cone(t, width0 * growth ** j, offset)
+                events.append(self._at(t, self._bullet('bulletrandom', tail_sprites[j], tail_colors[j], per, 1, hi, lo,
+                                                       float(VAR_F2), float(VAR_F3), flags)))
+        cycle = bursts * gap + r.randint(40, 90)
+        return Pattern('comet', cycle, events, bursts * (int(with_lead) + tails * per),
+                       dict(bursts=bursts, tails=tails, speed=round(lead_speed, 2), lead=with_lead))
+
+    def p_pinwheel(self, power, boss):
+        """Arms that turn step by step, each a small fan, with larger bullets on a second, slower wheel."""
+        r = self.rng
+        arms = r.randint(3, 6)
+        steps = r.randint(14, 30)
+        interval = r.randint(5, 10)
+        turn = r.choice((-1, 1)) * r.uniform(0.07, 0.2)
+        ways = r.randint(1, 2 + int(power / 2))
+        spread = r.uniform(0.08, 0.2)
+        speed = r.uniform(1.7, 2.6) + 0.2 * power
+        sprite, color = self._sprite(large_ok=False)
+        big = r.choice(LARGE_SPRITES + (HUGE_SPRITE,))
+        big_color = r.randrange(sprite_colors(big))
+        big_arms = r.randint(3, 5)
+        big_every = r.randint(2, 4)
+        big_speed = r.uniform(2.4, 3.6) + 0.2 * power
+        big_turn = -turn * r.uniform(0.5, 1.4)
+        flags = self._spawn_flag()
+        events = []
+        bullets = 0
+        for k in range(steps):
+            t = k * interval
+            for w in range(ways):
+                events.append(self._at(t, self._bullet('bulletcircle', sprite, color, arms, 1, speed, speed,
+                                                       k * turn + (w - (ways - 1) / 2) * spread, 0.0, flags, rel=True)))
+            bullets += arms * ways
+            if k % big_every == 0:
+                events.append(self._at(t, self._bullet('bulletcircle', big, big_color, big_arms, 1, big_speed, big_speed,
+                                                       k * big_turn, 0.0, flags, rel=True)))
+                bullets += big_arms
+        cycle = steps * interval + r.randint(20, 60)
+        return Pattern('pinwheel', cycle, events, bullets, dict(arms=arms, ways=ways, steps=steps, turn=round(turn, 3)))
+
+    def p_dense_ring(self, power, boss):
+        """Aimed rings with so many bullets that the gaps have to be found."""
+        r = self.rng
+        large = r.random() < 0.4
+        count = min(int(r.randint(18, 30) * (0.7 + 0.25 * power)), 40) if large else \
+            min(int(r.randint(26, 40) * (0.7 + 0.25 * power)), 60)
+        layers = r.randint(1, 2)
+        s1 = r.uniform(2.2, 3.2) + 0.2 * power
+        s2 = s1 * r.uniform(0.55, 0.8)
+        sprite = r.choice(LARGE_SPRITES) if large else r.choice(SMALL_SPRITES)
+        color = r.randrange(sprite_colors(sprite))
+        rings = r.randint(1, 3) if boss else 1
+        gap = r.randint(18, 40)
+        flags = self._spawn_flag()
+        events = []
+        for k in range(rings):
+            op = 'bulletoffsetcircleaimed' if k % 2 else 'bulletcircleaimed'
+            events.append(self._at(k * gap, self._bullet(op, sprite, color, count, layers, s1, s2, 0.0, 0.0, flags)))
+        cycle = rings * gap + r.randint(50, 110)
+        return Pattern('dense_ring', cycle, events, count * layers * rings, dict(count=count, layers=layers, large=large))
+
+    def p_lance(self, power, boss):
+        """Large bullets that start at a readable speed and accelerate along their heading to a very fast one."""
+        r = self.rng
+        shape = r.choice(('fan', 'fan', 'ring', 'spray'))
+        sprite = HUGE_SPRITE if r.random() < 0.5 else r.choice(LARGE_SPRITES)
+        color = r.randrange(sprite_colors(sprite))
+        start = r.uniform(2.2, 3.8)
+        final = r.uniform(6.0, 8.5) + 0.2 * power if shape == 'fan' else r.uniform(4.8, 6.5)
+        frames = r.randint(50, 100)
+        effects = (frames, -1, -1, -1, (final - start) / frames, -999.0, -1.0, -1.0)
+        shots = r.randint(2, 3 + int(power))
+        gap = r.randint(12, 26)
+        flags = BULLET_ACCEL | self._spawn_flag()
+        events = []
+        bullets = 0
+        for k in range(shots):
+            t = k * gap
+            events.append(Event(t, 'bulleteffects', effects))
+            if shape == 'fan':
+                ways = r.randint(5, 8 + int(power))
+                ev = self._bullet('bulletfanaimed', sprite, color, ways, 1, start, start, 0.0, r.uniform(0.14, 0.36), flags)
+                bullets += ways
+            elif shape == 'ring':
+                count = r.randint(10, 14 + int(2 * power))
+                ev = self._bullet('bulletcircleaimed', sprite, color, count, 1, start, start, 0.0, 0.0, flags)
+                bullets += count
+            else:
+                count = r.randint(8, 12 + int(2 * power))
+                ev = self._bullet('bulletrandom', sprite, color, count, 1, start, start * 0.7, PI, -PI, flags)
+                bullets += count
+            events.append(self._at(t, ev))
+        cycle = shots * gap + r.randint(40, 90)
+        return Pattern('lance', cycle, events, bullets, dict(shape=shape, shots=shots, final_speed=round(final, 2)))
+
+    def p_mine_field(self, power, boss):
+        """Sprays that slow to a stop, then drift off in a new direction: the field fills with slow bullets."""
+        r = self.rng
+        sprays = r.randint(4, 8)
+        interval = r.randint(6, 14)
+        per = r.randint(8, 12 + int(4 * power))
+        wait = r.randint(40, 90)
+        drift = r.uniform(0.5, 1.3)
+        turn = r.choice((-1, 1)) * r.uniform(0.6, 2.6)
+        sprite, color = self._sprite()
+        effects = (wait, 1, -1, -1, turn, drift, -1.0, -1.0)
+        events = []
+        for k in range(sprays):
+            events.append(Event(k * interval, 'bulleteffects', effects))
+            events.append(self._at(k * interval, self._bullet('bulletrandom', sprite, color, per, 1, r.uniform(2.6, 4.2),
+                                                              r.uniform(1.0, 1.6), PI, -PI,
+                                                              BULLET_TURN_RELATIVE | self._spawn_flag())))
+        cycle = sprays * interval + wait + r.randint(30, 80)
+        return Pattern('mine_field', cycle, events, per * sprays, dict(per=per, sprays=sprays, drift=round(drift, 2)))
+
+    def p_scatter(self, power, boss):
+        """A short burst in every direction, repeated often: what a stream of small fairies fires in passing."""
+        r = self.rng
+        per = r.randint(4, 6 + int(3 * power))
+        hi, lo = r.uniform(1.8, 3.0), r.uniform(1.0, 1.6)
+        sprite, color = self._sprite(large_ok=False)
+        events = [self._at(0, self._bullet('bulletrandom', sprite, color, per, 1, hi, lo, PI, -PI, self._spawn_flag()))]
+        return Pattern('scatter', r.randint(24, 50), events, per, dict(per=per))
+
+    def p_laser_lattice(self, power, boss):
+        """Many fixed lasers at once, warned before they fire, that cut the field into lanes or cells; large
+        slow bullets drift through them. radial: spokes from the boss; grid: parallel lanes from above the
+        field, sometimes crossed by a second set; star: lasers leaving the corners of a polygon around the
+        boss along its sides."""
+        r = self.rng
+        shape = r.choice(('radial', 'grid', 'grid', 'star'))
+        warn = r.randint(50, 80)
+        duration = r.randint(70, 130)
+        width = r.choice((12.0, 16.0, 20.0, 24.0))
+        color = r.randrange(16)
+        lasers = []   # (delay, offset x, offset y, angle)
+        if shape == 'radial':
+            n = r.randint(10, 18)
+            base = r.uniform(-PI, PI)
+            sets = r.randint(1, 2)
+            for j in range(sets):
+                for i in range(n):
+                    lasers.append((j * r.randint(12, 20), 0.0, 0.0, base + (i + 0.5 * j) * 2 * PI / n))
+        elif shape == 'grid':
+            n = r.randint(5, 9)
+            spacing = r.uniform(44, 72)
+            tilt = r.uniform(-0.3, 0.3)
+            shift = r.uniform(-0.5, 0.5) * spacing
+            for i in range(n):
+                lasers.append((0, (i - (n - 1) / 2) * spacing + shift, -220.0, PI / 2 + tilt))
+            if r.random() < 0.6:   # a second set across the first
+                m = r.randint(3, 6)
+                tilt2 = tilt + r.choice((-1, 1)) * r.uniform(0.7, 1.2)
+                spacing2 = r.uniform(70, 110)
+                delay = r.randint(10, 24)
+                for i in range(m):
+                    lasers.append((delay, (i - (m - 1) / 2) * spacing2 * 1.6, -220.0, PI / 2 + tilt2))
+        else:
+            corners = r.choice((5, 6, 7, 9, 10))
+            radius = r.uniform(26, 64)
+            base = r.uniform(-PI, PI)
+            skew = r.uniform(0.25, 0.75) * PI
+            both = r.random() < 0.6
+            for i in range(corners):
+                a = base + i * 2 * PI / corners
+                lasers.append((0, radius * math.cos(a), radius * math.sin(a), a + skew))
+                if both:
+                    lasers.append((r.randint(10, 20), radius * math.cos(a), radius * math.sin(a), a - skew))
+        events = []
+        for delay, ox, oy, angle in lasers:
+            events.append(Event(0, 'shootoffset', (float(ox), float(oy), 0.0)))
+            events.append(Event(0, 'lasercreate', (0, color, float(angle), 0.0, 0.0, 760.0, 760.0, width, warn + delay,
+                                                   duration - delay, 16, 30, 14, 0)))
+        events.append(Event(0, 'shootoffset', (0.0, 0.0, 0.0)))
+        bullets = 0
+        if r.random() < 0.75:   # the bullets that drift through the lattice
+            sprite = r.choice(LARGE_SPRITES + (HUGE_SPRITE,))
+            sprite_color = r.randrange(sprite_colors(sprite))
+            per = r.randint(5, 8 + int(2 * power))
+            hi, lo = r.uniform(1.8, 2.8), r.uniform(0.9, 1.5)
+            volleys = r.randint(2, 4)
+            step = (warn + duration) // volleys
+            for k in range(volleys):
+                events.append(self._at(k * step, self._bullet('bulletrandom', sprite, sprite_color, per, 1, hi, lo,
+                                                              PI, -PI, self._spawn_flag())))
+            bullets = per * volleys
+        cycle = warn + duration + 16 + r.randint(30, 70)
+        return Pattern('laser_lattice', cycle, events, bullets, dict(shape=shape, lasers=len(lasers), width=width))
+
 
 FAIRY_FAMILIES = ('aimed_fan', 'ring', 'turn_ring', 'rain', 'snake', 'cloud', 'bouncer', 'spiral')
 BOSS_FAMILIES = ('spiral', 'aimed_fan', 'ring', 'turn_ring', 'rain', 'bouncer', 'curve_flower', 'snake', 'cloud',
                  'converge', 'laser_fence')
+# Drawn instead of the above with a chance that grows with the difficulty (PatternMaker.heavy)
+HEAVY_FAIRY_FAMILIES = ('scatter', 'scatter', 'comet')
+HEAVY_BIG_FAIRY_FAMILIES = ('dense_ring', 'dense_ring', 'comet', 'lance')
+HEAVY_BOSS_FAMILIES = ('comet', 'pinwheel', 'dense_ring', 'lance', 'mine_field', 'laser_lattice')
+HEAVY_FAMILIES = tuple(sorted(set(HEAVY_FAIRY_FAMILIES + HEAVY_BIG_FAIRY_FAMILIES + HEAVY_BOSS_FAMILIES)))
+LASER_FAMILIES = ('laser_fence', 'laser_lattice')
 
 
 def bullet_signature(op, sprite, c1, c2, s1, s2, a2, flags):
@@ -522,7 +765,7 @@ class StageBuilder:
         self.host = host
         self.scale = difficulty_scales(difficulty)
         self.kinds, self.bosses = POOL[host]
-        self.patterns = PatternMaker(rng, forbidden, self.scale['count'], self.scale['tempo'])
+        self.patterns = PatternMaker(rng, forbidden, self.scale['count'], self.scale['tempo'], self.scale['heavy'])
         self.subs = []
         self.timeline = Timeline()
         self.description = {'host_stage': host, 'difficulty': float(difficulty), 'waves': [], 'bosses': []}
@@ -604,8 +847,10 @@ class StageBuilder:
         kind = r.choice(self.kinds)
         big = kind.big
         n = r.randint(1, 3) if big else r.randint(3, 10)
+        if not big and self.scale['heavy'] > 0:   # longer streams of small fairies
+            n += r.randint(0, int(6 * self.scale['heavy']))
         entry = r.choice(('top', 'top', 'side'))
-        pattern = self.patterns.make(power=(1.6 if big else 0.6) * self.scale['power'])
+        pattern = self.patterns.make(power=(1.6 if big else 0.6) * self.scale['power'], big=big)
         if not big:  # small fairies shoot sparser
             pattern.cycle = int(pattern.cycle * r.uniform(1.2, 2.0) / self.scale['gap'])
         path = self.fairy_path(entry)
@@ -641,8 +886,9 @@ class StageBuilder:
         return t
 
     # bosses ---------------------------------------------------------------
-    def boss(self, start, kind, phases, midboss):
-        """Spawn a boss at start with phases [(spell, layers)]; the timeline waits until it is gone."""
+    def boss(self, start, kind, phases, midboss, share=1.0):
+        """Spawn a boss at start with phases [(spell, layers)]; the timeline waits until it is gone. share
+        scales every phase's life and timer (a fight with extra phases has shorter ones)."""
         r = self.rng
         spawn = self.new_sub()
         phase_ids = [self.new_sub() for _ in phases]
@@ -658,7 +904,7 @@ class StageBuilder:
             power = (2.0 + 0.6 * spell + 0.3 * (len(phases) > 3)) * self.scale['power']
             layers = [self.patterns.make(power / max(1, n_layers - 0.5), boss=True) for _ in range(n_layers)]
             self.set_sub(phase_ids[i], self.boss_phase(kind, i, len(phases), spell, spell_name, layers, nxt, last,
-                                                       bounds, previous_spell=i > 0 and phases[i - 1][0]))
+                                                       bounds, previous_spell=i > 0 and phases[i - 1][0], share=share))
             info['phases'].append(dict(spell=spell_name, patterns=[dict(family=p.family, **p.params) for p in layers]))
         anim = [(0, 'anmsetposes', kind.poses)] if kind.poses else [(0, 'anmsetmain', (kind.anm,))]
         self.set_sub(spawn, _make_sub([
@@ -681,10 +927,11 @@ class StageBuilder:
         self.description['bosses'].append(info)
         return start + 2
 
-    def boss_phase(self, kind, index, n_phases, spell, spell_name, layers, nxt, last, bounds, previous_spell):
+    def boss_phase(self, kind, index, n_phases, spell, spell_name, layers, nxt, last, bounds, previous_spell,
+                   share=1.0):
         r = self.rng
-        life = int((r.randint(700, 1300) if spell else r.randint(3500, 6500)) * self.scale['life'])
-        timer = int((r.randint(1500, 2400) if spell else r.randint(1500, 2100)) * self.scale['timer'])
+        life = int((r.randint(700, 1300) if spell else r.randint(3500, 6500)) * self.scale['life'] * share)
+        timer = int((r.randint(1500, 2400) if spell else r.randint(1500, 2100)) * self.scale['timer'] * share)
         items = []
         if previous_spell:
             items.append((0, 'spellcardend', ()))
@@ -707,7 +954,14 @@ class StageBuilder:
         for p in layers:
             events += emit_pattern(None, p, loop_t, until=loop_t + cycle, repeat=math.ceil(cycle / p.cycle))
         movement = r.choice(('hover', 'wander', 'wander', 'points'))
-        if movement == 'wander':
+        if self.scale['heavy'] > 0 and r.random() < 0.3 * self.scale['heavy']:
+            movement = 'dash'   # short fast hops, firing all the while
+        if movement == 'dash':
+            hop = r.randint(24, 40)
+            for t in range(loop_t, loop_t + cycle, hop):
+                events += [(t, Event(t, 'moverandinbound', (-PI, PI))), (t, Event(t, 'movespeed', (r.uniform(3.5, 6.5),))),
+                           (t, Event(t, 'movetimedecelerate', (hop,)))]
+        elif movement == 'wander':
             hop = r.randint(60, 140)
             for t in range(loop_t, loop_t + cycle, hop):
                 events += [(t, Event(t, 'moverandinbound', (-PI, PI))), (t, Event(t, 'movespeed', (r.uniform(1.2, 2.4),))),
@@ -739,12 +993,13 @@ class StageBuilder:
         # the boss: 3-5 phases alternating non-spells and spell cards (characters without spell cards
         # get non-spells only)
         kind = r.choice(self.bosses)
-        n = r.randint(3, 5)
+        base = r.randint(3, 5)
+        n = base + self.scale['phases']   # more phases at a higher difficulty, each with less of the fight's life
         phases = []
         for i in range(n):
             spell = kind.card_sprite is not None and i % 2 == 1 or (kind.card_sprite is not None and i == n - 1)
             phases.append((spell, r.randint(1, 2)))
-        t = self.boss(t + 240, kind, phases, midboss=False)
+        t = self.boss(t + 240, kind, phases, midboss=False, share=base / n)
         self.timeline.add(t + 1, ecl.TL_MSG_READ, 0)   # our only dialogue script ends the stage
         return ecl.assemble_ecl(self.subs, self.timeline)
 
@@ -791,7 +1046,7 @@ def _load_originals(engine):
     return original_volley_signatures(engine.read_game_file(f'ecldata{s}.ecl') for s in range(1, 8))
 
 
-def simulate(stage, game_dir, max_frames=60 * 60 * 10, seed=0, real_stage=None, shoot=False):
+def simulate(stage, game_dir, max_frames=60 * 60 * 15, seed=0, real_stage=None, shoot=False):
     """Play the stage (or the original stage real_stage) headless, invincible; report its length, the
     bullets on screen and the hits taken by a player who never moves (or, with shoot, who keeps shooting
     from under the nearest enemy)."""
