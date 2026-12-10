@@ -53,6 +53,7 @@ parser.add_argument('--record-episodes', default=int(os.getenv('RECORD_EPISODES'
 parser.add_argument('--mortal', action='store_true', help='Alias for --lives 1 when recording or running the reward report')
 parser.add_argument('--lives', default=int(os.getenv('LIVES', '0')), type=int, help='Hits an episode survives before it ends: 0 = invincible, 1 = mortal, N = the N-th hit ends it (training envs not covered by --lives-envs, recording, reward report)')
 parser.add_argument('--lives-envs', default=os.getenv('LIVES_ENVS'), type=str, help='Per-env lives for training, e.g. "4:1,10:3" = 4 mortal envs then 10 envs with 3 lives; the rest use --lives')
+parser.add_argument('--generated-difficulty', default=os.getenv('GENERATED_DIFFICULTY', '1.0'), type=str, help='Difficulty of generated stages (stage 0): 1.0 = the easiest, as first made; higher = denser and faster patterns, longer boss phases, longer stages. "LOW:HIGH" draws a difficulty from that range for each episode')
 parser.add_argument('--eval-seed', default=int(os.getenv('EVAL_SEED')) if os.getenv('EVAL_SEED') else None, type=int, help='Seed the eval envs with this (env i: seed + i) before every eval, so each eval plays the same stages and game seeds (with --eval-stages 0: the same generated stages); default: new ones every eval')
 parser.add_argument('--eval-lives', default=int(os.getenv('EVAL_LIVES', '1')), type=int, help='Lives of the eval env (1 = mortal, as before)')
 parser.add_argument('--pretrain-demos', default=os.getenv('PRETRAIN_DEMOS'), type=str, help='Directory of recorded demonstrations to behavior-clone before PPO training')
@@ -128,6 +129,7 @@ def main():
         bomb_penalty=args.bomb_penalty,
         bomb_refill=args.bomb_refill,
         generated_hosts=[int(s) for s in args.generated_hosts.split(',')] if args.generated_hosts else None,
+        generated_difficulty=tuple(float(s) for s in args.generated_difficulty.split(':')) * (1 if ':' in args.generated_difficulty else 2),
     )
     lives = 1 if args.mortal else args.lives
     lives_envs = args.lives_envs

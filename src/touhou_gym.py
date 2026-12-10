@@ -151,6 +151,7 @@ class TouhouGym(gymnasium.Env):
             bomb_refill=False,
             generated_hosts=None,
             generated_seed=None,
+            generated_difficulty=1.0,
     ):
         """
         lives: hits the episode survives before it ends. 0 = invincible (the episode never ends on a
@@ -167,6 +168,8 @@ class TouhouGym(gymnasium.Env):
         stage_num / stages: 1-6 are the game's stages, 0 (stage_gen.GENERATED_STAGE) a generated stage, a
         new one every episode, on a host stage drawn from generated_hosts (default 1-6); generated_seed
         fixes which one (the stage_seed of an episode's info).
+        generated_difficulty: how hard generated stages are (stage_gen.difficulty_scales; 1.0 = the easiest
+        setting they were first made with). A (low, high) pair draws each episode's from that range.
         """
         self.disable_render = disable_render
         self.lives = int(lives)
@@ -213,6 +216,9 @@ class TouhouGym(gymnasium.Env):
 
         self.generated_hosts = tuple(generated_hosts) if generated_hosts else stage_gen.HOST_STAGES
         self.generated_seed = generated_seed
+        if isinstance(generated_difficulty, (int, float)):
+            generated_difficulty = (generated_difficulty, generated_difficulty)
+        self.generated_difficulty = (float(generated_difficulty[0]), float(generated_difficulty[1]))
         self.generated = None  # the GeneratedStage being played, if any
         self.quit_requested = False
         # False while something else owns the game's lives (replay playback, see replay_demos.py)
@@ -302,7 +308,10 @@ class TouhouGym(gymnasium.Env):
             _original_volleys = stage_gen.original_volley_signatures(
                 self.engine.read_game_file(f'ecldata{s}.ecl') for s in range(1, 8))
         stage_seed = int(self.np_random.integers(0, 1 << 31)) if self.generated_seed is None else self.generated_seed
-        self.generated = stage_gen.generate_stage(stage_seed, self.generated_hosts, _original_volleys)
+        low, high = self.generated_difficulty
+        # drawn after the stage seed, so a fixed difficulty leaves the env's sequence of stages as it was
+        difficulty = low if high <= low else round(float(self.np_random.uniform(low, high)), 2)
+        self.generated = stage_gen.generate_stage(stage_seed, self.generated_hosts, _original_volleys, difficulty)
         self.engine.clear_file_overrides()
         self.engine.set_file_override(self.generated.ecl_name, self.generated.ecl)
         self.engine.set_file_override(self.generated.msg_name, self.generated.msg)
@@ -539,6 +548,7 @@ class TouhouGym(gymnasium.Env):
             # generated stages (stage 0): the stage's seed (stage_gen.generate_stage) and its host stage
             'stage_seed': self.generated.seed if self.generated else -1,
             'host_stage': self.generated.host if self.generated else self.stage_num,
+            'stage_difficulty': self.generated.description['difficulty'] if self.generated else 0.0,
             # this step's reward broken down by term
             'step_reward': dict(self.step_reward),
         }

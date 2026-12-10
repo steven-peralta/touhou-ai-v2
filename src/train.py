@@ -159,6 +159,7 @@ def train(
         bomb_penalty=1.0,
         bomb_refill=False,
         generated_hosts=None,
+        generated_difficulty=1.0,
         lives=0,
         lives_envs=None,
         eval_lives=1,
@@ -199,7 +200,8 @@ def train(
 
     reward_kwargs = dict(hit_penalty=hit_penalty, fatal_hit_penalty=fatal_hit_penalty, score_reward_scale=score_reward_scale,
                          score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score,
-                         bomb_penalty=bomb_penalty, bomb_refill=bomb_refill, generated_hosts=generated_hosts)
+                         bomb_penalty=bomb_penalty, bomb_refill=bomb_refill, generated_hosts=generated_hosts,
+                         generated_difficulty=generated_difficulty)
 
     # training envs, each with its own lives budget (0 = invincible, 1 = mortal, N = N-th hit ends the episode)
     env_lives = parse_lives_envs(lives_envs, n_envs, lives)
@@ -249,7 +251,8 @@ def train(
     run.config.update(dict(entity_hidden=entity_hidden, entity_out=entity_out, trunk_width=trunk_width, lstm_size=lstm_size))
     run.config.update(dict(hit_penalty=hit_penalty, fatal_hit_penalty=fatal_hit_penalty, score_reward_scale=score_reward_scale,
                            score_reward_cap=score_reward_cap, danger_weighted_score=danger_weighted_score,
-                           bomb_penalty=bomb_penalty, bomb_refill=bomb_refill, lives=lives, lives_envs=env_lives, eval_lives=eval_lives,
+                           bomb_penalty=bomb_penalty, bomb_refill=bomb_refill, generated_difficulty=generated_difficulty,
+                           lives=lives, lives_envs=env_lives, eval_lives=eval_lives,
                            n_envs=n_envs, train_stages=train_stages, eval_stages=eval_stages_list,
                            n_eval_envs=n_eval_envs, n_eval_episodes=n_eval_episodes))
 
