@@ -94,6 +94,7 @@ class Engine:
         lib.th06_stage_end_info.argtypes = [ctypes.c_int, ctypes.POINTER(StageEnd)]
         lib.th06_get_state.argtypes = [ctypes.POINTER(State)]
         lib.th06_set_lives.argtypes = [ctypes.c_int]
+        lib.th06_set_bomb_refill.argtypes = [ctypes.c_int]
         for name in ('th06_get_bullets', 'th06_get_lasers', 'th06_get_enemies', 'th06_get_items'):
             getattr(lib, name).argtypes = [float_p, ctypes.c_int]
         lib.th06_read_frame.argtypes = [np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')]
@@ -133,6 +134,10 @@ class Engine:
 
     def set_lives(self, lives):
         self.lib.th06_set_lives(lives)
+
+    def set_bomb_refill(self, on):
+        """False: a respawn keeps the bomb stock instead of refilling it to 3. start_replay turns it on again."""
+        self.lib.th06_set_bomb_refill(int(bool(on)))
 
     # Entity tables. Each returns a view of a buffer that the next call overwrites.
     def bullets(self):

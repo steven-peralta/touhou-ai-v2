@@ -71,7 +71,8 @@ parser.add_argument('--reward-report', action='store_true', help='Run the loaded
 parser.add_argument('--hit-penalty', default=float(os.getenv('HIT_PENALTY', '2.0')), type=float, help='Penalty per hit in invincible (training) envs')
 parser.add_argument('--score-reward-scale', default=float(os.getenv('SCORE_REWARD_SCALE', '0.1')), type=float, help='Multiplier on the log1p score term')
 parser.add_argument('--score-reward-cap', default=float(os.getenv('SCORE_REWARD_CAP')) if os.getenv('SCORE_REWARD_CAP') else None, type=float, help='Optional per-frame cap on the score term')
-parser.add_argument('--bomb-penalty', default=float(os.getenv('BOMB_PENALTY', '1.0')), type=float, help='Penalty per bomb used (every hit refills the stock to 3)')
+parser.add_argument('--bomb-penalty', default=float(os.getenv('BOMB_PENALTY', '1.0')), type=float, help='Penalty per bomb used')
+parser.add_argument('--bomb-refill', action='store_true', default=os.getenv('BOMB_REFILL', '0').lower() in ('1', 'true', 'yes'), help='Refill the bomb stock to 3 after every hit, as the game does at a respawn. Default: one stock per episode (3 plus bomb items), which is what a one-life episode has')
 parser.add_argument('--fatal-hit-penalty', default=float(os.getenv('FATAL_HIT_PENALTY', '5.0')), type=float, help='Penalty for the hit that ends an episode (envs with lives)')
 parser.add_argument('--danger-weighted-score', action='store_true', default=os.getenv('DANGER_WEIGHTED_SCORE', '0').lower() in ('1', 'true', 'yes'), help='Scale the score term by (1 - min(danger, 1)) so pickups under fire pay less')
 parser.add_argument('--mortal-envs', default=int(os.getenv('MORTAL_ENVS', '0')), type=int, help='Shorthand for --lives-envs "N:1": the first N training envs are mortal')
@@ -125,6 +126,7 @@ def main():
         score_reward_cap=args.score_reward_cap,
         danger_weighted_score=args.danger_weighted_score,
         bomb_penalty=args.bomb_penalty,
+        bomb_refill=args.bomb_refill,
         generated_hosts=[int(s) for s in args.generated_hosts.split(',')] if args.generated_hosts else None,
     )
     lives = 1 if args.mortal else args.lives

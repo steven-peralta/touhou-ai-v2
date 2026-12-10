@@ -41,6 +41,7 @@ bool g_HeadlessAutostart = false;
 std::string g_HeadlessBaseDir;
 int g_HeadlessSeed = -1;
 int g_HeadlessItemsCollected = 0;
+bool g_HeadlessBombRefill = true; // read by Player.cpp at the respawn
 extern bool g_HeadlessExiting;  // Chain.cpp
 
 u16 HeadlessReadDevices(void);
@@ -176,6 +177,7 @@ extern "C" int th06_start_replay(const char *replay_path, int stage, int difficu
     s_PlayingStage = 0;
     s_LastReplayFrame = 0;
     g_HeadlessSeed = -1;
+    g_HeadlessBombRefill = true;
     g_GameManager.isInPracticeMode = 0;
     g_GameManager.isInReplay = 1;
     g_GameManager.demoMode = 0;
@@ -370,6 +372,11 @@ extern "C" void th06_get_state(th06_state *out)
 extern "C" void th06_set_lives(int lives)
 {
     g_GameManager.livesRemaining = lives;
+}
+
+extern "C" void th06_set_bomb_refill(int on)
+{
+    g_HeadlessBombRefill = on != 0;
 }
 
 // What the bullet's script (BulletManager::OnUpdate, the exFlags branches) will do to its velocity.

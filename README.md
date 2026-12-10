@@ -171,7 +171,7 @@ Difficulty, measured on 24 generated stages against the six real ones by a playe
 
 ### Bombs
 
-The action space is `[direction(9), shoot(2), focus(2), bomb(2)]`. Bombs, deaths and respawns are the original game's: a bomb starts on a fresh X press (holding X does not repeat it); a hit opens a deathbomb window of a few frames, and a bomb pressed in it cancels the death; otherwise the death is committed (power items drop, power -16), a life is spent and the bomb stock resets to 3 at the respawn, which is followed by 240 frames of invulnerability. Reimu A's bomb lasts 300 frames with 360 of invulnerability. The score term pays nothing while a bomb is active and for 75 frames after it ends (its last star items are still flying in), so the star items and kills don't pay back `--bomb-penalty`. Items dropped by enemies the bomb killed can still be picked up later. A hit counts (`hits`, the hit penalty, the lives budget) once the death is committed, so a deathbombed hit costs only the bomb.
+The action space is `[direction(9), shoot(2), focus(2), bomb(2)]`. Bombs, deaths and respawns are the original game's, except for the bomb refill: a bomb starts on a fresh X press (holding X does not repeat it); a hit opens a deathbomb window of a few frames, and a bomb pressed in it cancels the death; otherwise the death is committed (power items drop, power -16), a life is spent and the player respawns with 240 frames of invulnerability. The game also sets the bomb stock back to 3 at the respawn; the env does not (unless `--bomb-refill`), so an episode has one stock: the 3 bombs it starts with plus any bomb items. A one-life episode, which is what the eval plays, has that budget anyway. With the refill an invincible training env had 3 more bombs after every hit, and the policies trained that way used 7-8 bombs per stage. Reimu A's bomb lasts 300 frames with 360 of invulnerability. The score term pays nothing while a bomb is active and for 75 frames after it ends (its last star items are still flying in), so the star items and kills don't pay back `--bomb-penalty`. Items dropped by enemies the bomb killed can still be picked up later. A hit counts (`hits`, the hit penalty, the lives budget) once the death is committed, so a deathbombed hit costs only the bomb.
 
 ### Lives
 
@@ -187,7 +187,8 @@ The balance is configurable. The reward formula is the historical one plus the b
 |---|---|---|---|
 | `--hit-penalty` | `HIT_PENALTY` | 2.0 | penalty per hit that leaves lives to spare (every hit in invincible envs) |
 | `--fatal-hit-penalty` | `FATAL_HIT_PENALTY` | 5.0 | penalty for the hit that ends an episode in envs with lives |
-| `--bomb-penalty` | `BOMB_PENALTY` | 1.0 | penalty per bomb used; every hit refills the stock to 3, so bombs are otherwise close to free |
+| `--bomb-penalty` | `BOMB_PENALTY` | 1.0 | penalty per bomb used |
+| `--bomb-refill` | `BOMB_REFILL` | off | refill the bomb stock to 3 after every hit (the game's rule; the default is one stock per episode, see above) |
 | `--score-reward-scale` | `SCORE_REWARD_SCALE` | 0.1 | multiplier on the `log1p(score_delta / 1000)` score term |
 | `--score-reward-cap` | `SCORE_REWARD_CAP` | none | optional per-frame cap on the score term |
 | `--danger-weighted-score` | `DANGER_WEIGHTED_SCORE` | off | scale the score term by `1 - min(danger, 1)` so pickups under fire pay less |
