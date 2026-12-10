@@ -153,9 +153,11 @@ An episode is one stage of the original game on Lunatic with Reimu A, started li
 Stage 0 is a stage the agent has never seen: `src/stage_gen.py` writes a new one for every episode, and the engine plays it in place of a host stage's script. The host stage (1-6, drawn at random; `--generated-hosts` limits the choice) supplies the background, the starting power and the pool of characters to fight: its fairy kinds, and as midboss and boss one of its bosses (stage 1 Rumia; 2 Daiyousei, Cirno; 3 Meiling; 4 Koakuma, Patchouli; 5 Sakuya; 6 Sakuya, Remilia). What they do is new:
 
 - fairy waves: a kind from the pool, a formation (lines, mirrored pairs, side entries), a flight path (stop and leave, arcs, straight crossings, wandering) and a pattern;
-- an optional midboss and a boss with 3-5 phases, non-spells alternating with spell cards (named `Random Sign "..."`), each with a life bar, a timer and one or two layered patterns, as in the game.
+- an optional midboss and a boss with 3-5 phases (up to 9 at a higher difficulty, see below), non-spells alternating with spell cards (named `Random Sign "..."`), each with a life bar, a timer and one or two layered patterns, as in the game.
 
 Patterns come from eleven families built on the game's own bullet instructions (spirals, aimed fans, rings, delayed-turn rings, rain with gravity, bouncers, curving flowers, wobbling streams, random-speed clouds, sprays that re-aim at the player, laser fences) with random parameters, so the bullets move like the game's and the observation describes them the same way. None reuses an original pattern: every volley's shape (bullet type, counts, speeds, spread, effect flags) is checked against the 563 shapes in the game's seven stage scripts and nudged when it matches; over 300 generated stages (7,498 volley shapes) none matches. A stage lasts 3-5 minutes when nobody shoots (every boss phase then times out) and 2-3 minutes for a player who keeps shooting.
+
+Above difficulty 1 (see below) a stage also draws from seven heavy families, the kinds of pattern the last stages lean on and stages 1-5 hardly show: comets (an aimed large, fast bullet with sprays fanning out behind it), pinwheels (turning arms of small fans with large bullets on a second wheel), dense aimed rings, lances (large bullets that speed up along their heading to 5-9 px a frame), mine fields (sprays that stop, then drift, until the field is full of slow bullets), scatter (the short bursts a stream of small fairies fires in passing) and laser lattices (10-36 fixed lasers at once, as spokes from the boss, as lanes from above the field or along the sides of a polygon around the boss, with large slow bullets drifting through; every lattice leaves a free gap of 28 px or more on the rows a player uses, measured over 150 of them). They are families with random parameters like the others, and the same check keeps their volleys from matching an original one, so stage 6 stays a stage the agent has not played; but they are modelled on what stage 6 does, so a policy trained on them has seen its kinds of pattern, which stages 1-5 alone do not show.
 
 ```
 python src/main.py --reward-report --load <ckpt>.zip --eval-stages 0 --n-eval-episodes 30 --n-eval-envs 30 --mortal --eval-seed 1
@@ -163,6 +165,7 @@ python src/main.py --train ... --train-stages 1,2,3,4,5 --eval-stages 0 --eval-s
 python src/stage_gen.py --seed 1742692732 --watch    # play a stage yourself (the stage_seed of an episode)
 python src/stage_gen.py --seed 1742692732            # what is in it (waves, bosses, patterns)
 python src/stage_gen.py --check 20                   # self-test: 20 stages, played without and with shooting
+python src/stage_gen.py --profile 32                 # the bullets of the real stages against generated ones at difficulty 1-4
 python src/main.py --train ... --train-stages 0,1,2,3,4,5 --lives 1 --generated-difficulty 1:3   # one-life training, generated stages of mixed difficulty
 ```
 
@@ -170,19 +173,31 @@ Metrics for generated stages are logged as stage 0 (`..._stage0`), and every epi
 
 Difficulty, measured on 24 generated stages against the six real ones by a player who never moves (invincible): 4.0-8.6 hits per minute (real stages 7.5-8.9) with 43-97 bullets on screen on average (real 52-150). Generated stages are on average somewhat easier to stand still in than the real ones.
 
-`--generated-difficulty D` (env `GENERATED_DIFFICULTY`, default 1.0; `stage_gen.py --difficulty D`) makes them harder: above 1 every volley has more bullets, patterns rest less between cycles, bullets are faster, boss phases have more life and time, and the fairy part is longer with its waves closer together (`difficulty_scales` in `src/stage_gen.py`). At 1.0 a seed gives exactly the stage it gave before the setting existed; at another difficulty the same seed gives a different stage. `LOW:HIGH` draws a difficulty from that range for every episode (the episode's is in `info['stage_difficulty']`), so one run can train on easy and hard stages at once. Measured on 2026-12-07 with a policy trained for 81M steps on stages 1-5 (sampled actions, 16 episodes per row, one bomb stock per episode):
+`--generated-difficulty D` (env `GENERATED_DIFFICULTY`, default 1.0; `stage_gen.py --difficulty D`) makes them harder: above 1 every volley has more bullets, patterns rest less between cycles, bullets are faster, boss phases have more life and time, and the fairy part is longer with its waves closer together (`difficulty_scales` in `src/stage_gen.py`). Above 1 a stage also changes in kind: patterns come from the heavy families with a chance that reaches 60% at difficulty 3, the boss has more phases (3 more at difficulty 3, 4 at most, sharing the fight's life and time, so the fight is no longer but has more patterns), streams of small fairies are longer, a boss may dash about while it fires, and from difficulty 3 two stages in five have only a short fairy part before the boss, as stage 6 does. At 1.0 a seed gives exactly the stage it gave before the setting existed; at another difficulty the same seed gives a different stage. `LOW:HIGH` draws a difficulty from that range for every episode (the episode's is in `info['stage_difficulty']`), so one run can train on easy and hard stages at once.
+
+What the bullets are like (`stage_gen.py --profile 32`: an invincible player who keeps shooting; the share of the bullets on screen that are fast or large, and the share of frames with ten or more lasers up):
+
+| | fast (4.5 px a frame or more) | large (half-width 8 px or more) | frames with a laser lattice | most lasers at once |
+|---|---|---|---|---|
+| stages 1-5 | 0.7-4.9% | 0-1.5% | 0% | 8 |
+| stage 6 | 6.2% | 10.2% | 2.4% | 48 |
+| generated, difficulty 1 | 0.2% | 2.1% | 0% | 8 |
+| generated, difficulty 2 | 2.8% | 4.9% | 0.8% | 27 |
+| generated, difficulty 3 | 4.6% | 8.0% | 2.9% | 34 |
+| generated, difficulty 4 | 5.4% | 6.3% | 3.6% | 54 |
+| difficulty 3 before the heavy families | 0.4% | 2.4% | 0.2% | 13 |
+
+Measured on 2026-12-08 with a policy trained for 81M steps on stages 1-5 (the eval's deterministic actions, one bomb stock per episode; 32 one-life games and 16 invincible ones per row):
 
 | | one-life clears | length (invincible) | hits + bombs per run | per minute |
 |---|---|---|---|---|
-| difficulty 1 | 11/16 | 2.1 min | 2.8 | 1.4 |
-| difficulty 2 | 4/16 | 3.0 min | 4.4 | 1.5 |
-| difficulty 3 | 1/16 | 4.6 min | 9.3 | 2.0 |
-| stage 1 | 13/16 | | | |
-| stage 2 | 9/16 | | | |
-| stage 3 | 2/16 | | | |
-| stage 6 | 0/40 | 4.9 min | 10.8 | 2.2 |
+| difficulty 2 | 3/32 | 3.2 min | 5.9 | 1.9 |
+| difficulty 3 | 2/32 | 4.7 min | 13.0 | 2.7 |
+| difficulty 4 | 0/32 | 6.4 min | 24.8 | 3.9 |
+| stage 6 | 0/32 | 4.9 min | 10.8 | 2.2 |
+| difficulty 3 before the heavy families | 0/32 | 4.6 min | 8.3 | 1.8 |
 
-So 1 is about as hard as stage 1, 2 lies between stages 2 and 3, and 3 is close to stage 6. On one life the same policy reaches the end of stages 1 and 2 in most games but only 46%, 41% and 38% of the way through stages 3, 4 and 5 (median), so one-life training on the real stages alone rarely gets to their bosses.
+So for a policy that has not trained on them, stage 6 lies between difficulty 2 and 3, and 4 costs almost twice what stage 6 does. Difficulty 1 is unchanged: about as hard as stage 1 (the same policy cleared 11 of 16 on one life with sampled actions on 2026-12-07, against 13, 9 and 2 of 16 on stages 1, 2 and 3). On one life that policy reaches the end of stages 1 and 2 in most games but only 46%, 41% and 38% of the way through stages 3, 4 and 5 (median), so one-life training on the real stages alone rarely gets to their bosses; on generated stages of difficulty 3 the median one-life game has 1,200 frames of boss fight (140 with the generator as it was before the heavy families).
 
 ### Bombs
 
