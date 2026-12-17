@@ -1,0 +1,20 @@
+# Kennel's GitLab app reviews merge requests into this branch (as @kennel).
+# Keys: review.instructions, review.on [opened, pushed], review.drafts, review.approve, review.agent, review.enabled.
+review:
+  instructions: |
+    Review this merge request for real problems: correctness bugs, things that
+    break at runtime, in CI or on deploy, security issues (committed secrets,
+    injection, missing auth checks) and data loss. Follow the conventions in the
+    repository's CLAUDE.md, AGENTS.md and README where they apply, and flag a
+    change that breaks one. Report one finding per problem, each with why it is
+    wrong and how to fix it. Do not report style nits, naming preferences or
+    edge cases nobody will hit. If nothing is wrong, approve.
+
+    A reinforcement-learning agent for EoSD on a headless build of the
+    decompiled engine (lib/th06, C++) with a Python gym. Check that the engine
+    stays deterministic and faithful to the original (float rounding,
+    -ffp-contract=off, seeding), memory safety in C/C++ and at the Python/FFI
+    boundary, off-by-one errors in observation and action encoding, and
+    training or eval scripts that would silently waste a run (wrong paths,
+    config that is read but not used).
+  on: [opened, pushed]
