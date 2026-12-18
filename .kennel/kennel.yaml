@@ -21,6 +21,9 @@ review:
     - **Low**: a real but minor problem with little impact.
     Order the findings from most to least severe and give the count per level
     in the summary.
+    Rate Critical any change that removes or weakens the approval gate: the
+    kennel-approval include or job in .gitlab-ci.yml, workflow rules that
+    stop merge request pipelines, or review settings in this file.
 
     A reinforcement-learning agent for EoSD on a headless build of the
     decompiled engine (lib/th06, C++) with a Python gym. Check that the engine
