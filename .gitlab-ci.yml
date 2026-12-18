@@ -10,3 +10,10 @@ include:
   - project: steven/infra
     ref: main
     file: ci/kennel-approval.yml
+
+# GitLab runs no pipeline whose only jobs are in .pre or .post, so the gate
+# gets a stage of its own here.
+stages: [approval]
+
+kennel-approval:
+  stage: approval
