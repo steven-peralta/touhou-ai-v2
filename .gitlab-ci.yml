@@ -1,0 +1,12 @@
+# Merge request pipelines only: their one job is the approval gate, which
+# passes once the merge request is approved (steven/infra
+# ci/kennel-approval.yml). With "Pipelines must succeed", that is what lets
+# a merge request merge.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+include:
+  - project: steven/infra
+    ref: main
+    file: ci/kennel-approval.yml
