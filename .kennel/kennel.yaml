@@ -10,6 +10,21 @@ review:
     wrong and how to fix it. Do not report style nits, naming preferences or
     edge cases nobody will hit. If nothing is wrong, approve.
 
+    Triage every finding by its impact and start its comment with the level
+    in bold, for example **High**:
+    - **Critical**: data loss or corruption, a security hole (exposed secret,
+      auth bypass, injection), or an outage of something already running.
+    - **High**: a bug users or operators will hit in normal use, or a change
+      that breaks the build, CI or the deploy.
+    - **Medium**: a bug on a less common path, degraded behaviour with a
+      workaround, or a risky change without tests.
+    - **Low**: a real but minor problem with little impact.
+    Order the findings from most to least severe and give the count per level
+    in the summary.
+    Rate Critical any change that removes or weakens the approval gate: the
+    kennel-approval include or job in .gitlab-ci.yml, workflow rules that
+    stop merge request pipelines, or review settings in this file.
+
     A reinforcement-learning agent for EoSD on a headless build of the
     decompiled engine (lib/th06, C++) with a Python gym. Check that the engine
     stays deterministic and faithful to the original (float rounding,
