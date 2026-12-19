@@ -118,6 +118,47 @@ void th06_clear_file_overrides(void);
 // be NULL). Returns the file's size, or -1 if there is no such file. Needs th06_init first.
 int th06_read_game_file(const char *name, unsigned char *out, int max_size);
 
+// The gym's observation (TouhouGym._get_obs in src/touhou_gym.py), for callers without numpy: the web
+// player runs the policy on it. Entity tables hold their rows first (n_* of them) and zeros after.
+#define TH06_OBS_PLAYER_FEATURES 9
+#define TH06_OBS_BOSS_FEATURES 6
+#define TH06_OBS_BULLET_FEATURES 17
+#define TH06_OBS_LASER_FEATURES 11
+#define TH06_OBS_ENEMY_FEATURES 5
+#define TH06_OBS_ITEM_FEATURES 4
+#define TH06_OBS_MAX_BULLETS 640
+#define TH06_OBS_MAX_LASERS 64
+#define TH06_OBS_MAX_ENEMIES 64 // the nearest ones, when the game has more
+#define TH06_OBS_MAX_ITEMS 64   // likewise
+
+typedef struct th06_observation
+{
+    int32_t n_bullets;
+    int32_t n_lasers;
+    int32_t n_enemies;
+    int32_t n_items;
+    float player[TH06_OBS_PLAYER_FEATURES];
+    float boss[TH06_OBS_BOSS_FEATURES];
+    float closest_bullet[TH06_OBS_BULLET_FEATURES];
+    float closest_item[TH06_OBS_ITEM_FEATURES];
+    float closest_enemy[TH06_OBS_ENEMY_FEATURES];
+    float bullets[TH06_OBS_MAX_BULLETS * TH06_OBS_BULLET_FEATURES];
+    float lasers[TH06_OBS_MAX_LASERS * TH06_OBS_LASER_FEATURES];
+    float enemies[TH06_OBS_MAX_ENEMIES * TH06_OBS_ENEMY_FEATURES];
+    float items[TH06_OBS_MAX_ITEMS * TH06_OBS_ITEM_FEATURES];
+} th06_observation;
+
+// lives_fraction: the remaining hits as a fraction of the episode's budget (the gym's
+// _lives_fraction), which the caller tracks; 1.0 when invincible.
+void th06_obs(float lives_fraction, th06_observation *out);
+// Byte offsets of th06_observation's fields in declaration order (13 of them), then its size: for
+// callers that read the struct from raw memory (JavaScript).
+void th06_obs_layout(int32_t *out);
+
+// Sound effects in a rendered game (off after th06_init). The library mixes them from th06_step, so
+// they play only while the game is stepped at about 60 fps. The WebAssembly build only.
+void th06_set_sound(int on);
+
 // Hooks called from the game code (TH06_HEADLESS builds only).
 void th06_headless_stage_finished(int32_t frames);
 void th06_headless_stage_started(void);

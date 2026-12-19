@@ -202,7 +202,7 @@ project "th06headless"
   objdir "obj/headless"
   defines { "TH06_HEADLESS" }
   files(th06_sources)
-  files { "src/headless/th06_headless.cpp", "src/**.hpp" }
+  files { "src/headless/th06_headless.cpp", "src/headless/th06_obs.cpp", "src/**.hpp" }
   th06_common()
 
 project "th06_config"
