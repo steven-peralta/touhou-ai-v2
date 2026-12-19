@@ -74,7 +74,11 @@ ZunResult SoundPlayer::InitializeDSound()
         goto fail;
     }
 
+#ifdef __EMSCRIPTEN__
+    SDL_PauseAudioDevice(this->audioDev, 0);
+#else
     this->backgroundMusicThreadHandle = std::thread(&SoundPlayer::BackgroundMusicPlayerThread, this);
+#endif
 
     g_GameErrorContext.Log(TH_DBG_SOUNDPLAYER_INIT_SUCCESS);
     return ZUN_SUCCESS;
@@ -86,9 +90,11 @@ fail:
 
 ZunResult SoundPlayer::Release(void)
 {
+#ifndef __EMSCRIPTEN__
     this->terminateFlag = true;
     this->backgroundMusicThreadHandle.join();
     this->terminateFlag = false;
+#endif
 
     StopBGM();
 
@@ -659,3 +665,28 @@ void SoundPlayer::BackgroundMusicPlayerThread()
         SDL_Delay(5);
     }
 }
+
+#ifdef __EMSCRIPTEN__
+// Called once per game frame. Keeps about three frames of audio queued: a frame is 735 samples, and
+// a page that falls behind (a slow frame, a hidden tab) gets silence instead of a growing delay.
+void SoundPlayer::PumpAudio()
+{
+    if (this->audioDev == 0)
+    {
+        return;
+    }
+    const u32 bytesPerSample = 4; // 16-bit stereo
+    const u32 targetSamples = 735 * 3;
+    const u32 queued = SDL_GetQueuedAudioSize(this->audioDev) / bytesPerSample;
+    if (queued < targetSamples)
+    {
+        this->MixAudio(std::min(targetSamples - queued, (u32)735 * 2) * 2);
+    }
+}
+
+// Forget the sounds the game asked for this frame (sound is off, or the game is being fast-forwarded).
+void SoundPlayer::DropSounds()
+{
+    std::fill_n(this->soundBuffersToPlay, ARRAY_SIZE(this->soundBuffersToPlay), -1);
+}
+#endif

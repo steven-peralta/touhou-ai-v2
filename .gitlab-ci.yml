@@ -1,10 +1,22 @@
-# Merge request pipelines only: their one job is the approval gate, which
-# passes once the merge request is approved (steven/infra
-# ci/kennel-approval.yml). With "Pipelines must succeed", that is what lets
-# a merge request merge.
+# GitLab CI for steven/touhou-ai-v2.
+#
+#   merge request   web-image (built, not pushed) when the web player's sources changed, and the
+#                   approval gate, which passes once the merge request is approved (steven/infra
+#                   ci/kennel-approval.yml). With "Pipelines must succeed", that is what lets a
+#                   merge request merge.
+#   push to main    web-image, pushed, when the web player's sources changed
+#   Run pipeline    web-image, pushed (on main)
+#
+# web-image builds web/Dockerfile (the engine as WebAssembly, the page; no game data, no models)
+# with kaniko on the shared Kubernetes runner and pushes it as
+# registry.k9ros.ie/steven/touhou-ai-v2/web:<first 12 characters of the commit> and :latest. The
+# cluster runs :latest (steven/infra k8s/apps/touhou), so a new image goes live with
+# `kubectl -n touhou rollout restart deploy/touhou-web`.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
 
 include:
   - project: steven/infra
@@ -13,7 +25,38 @@ include:
 
 # GitLab runs no pipeline whose only jobs are in .pre or .post, so the gate
 # gets a stage of its own here.
-stages: [approval]
+stages: [build, approval]
 
 kennel-approval:
   stage: approval
+
+web-image:
+  stage: build
+  tags: [k8s]
+  image: { name: "ghcr.io/osscontainertools/kaniko:v1.29.2-debug", entrypoint: [""] }
+  interruptible: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - changes: &web-sources
+        - web/**/*
+        - lib/th06/**/*
+        - .gitlab-ci.yml
+        - .dockerignore
+  variables:
+    KUBERNETES_CPU_REQUEST: "1"
+    KUBERNETES_MEMORY_REQUEST: 1Gi
+    KUBERNETES_MEMORY_LIMIT: 6Gi
+  script:
+    - mkdir -p /kaniko/.docker
+    - printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')" > /kaniko/.docker/config.json
+    - TAG=$(echo "$CI_COMMIT_SHA" | cut -c1-12)
+    - |
+      PUSH="--no-push --no-push-cache"
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && [ "$CI_PIPELINE_SOURCE" != merge_request_event ]; then
+        PUSH=
+      fi
+      /kaniko/executor --context "$CI_PROJECT_DIR" --dockerfile "$CI_PROJECT_DIR/web/Dockerfile" \
+        --destination "$CI_REGISTRY_IMAGE/web:$TAG" --destination "$CI_REGISTRY_IMAGE/web:latest" $PUSH \
+        --cache=true --cache-repo "$CI_REGISTRY_IMAGE/web/cache" \
+        --compressed-caching=false
+      [ -z "$PUSH" ] && echo "pushed $CI_REGISTRY_IMAGE/web:$TAG and :latest" || echo "built, not pushed"

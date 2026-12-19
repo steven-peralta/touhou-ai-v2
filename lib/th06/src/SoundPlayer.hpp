@@ -96,6 +96,11 @@ struct SoundPlayer
 
     void BackgroundMusicPlayerThread();
     void MixAudio(u32 samples);
+#ifdef __EMSCRIPTEN__
+    // No threads in the browser build: the caller's frame loop mixes instead of the music thread.
+    void PumpAudio();
+    void DropSounds();
+#endif
 
     SoundData soundBuffers[128];
     std::mutex soundBufMutex;

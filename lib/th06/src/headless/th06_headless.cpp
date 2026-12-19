@@ -25,6 +25,7 @@
 #include "../ItemManager.hpp"
 #include "../GameWindow.hpp"
 #include "../Player.hpp"
+#include "../SoundPlayer.hpp"
 #include "../ReplayManager.hpp"
 #include "../Stage.hpp"
 #include "../Supervisor.hpp"
@@ -53,6 +54,10 @@ static bool s_WasPendingDeath = false;
 static bool s_HaveFrame = false;
 static u8 s_FramePixels[GAME_WINDOW_WIDTH * GAME_WINDOW_HEIGHT * 4];
 i32 g_HeadlessDataVersion = GAME_VERSION;
+#ifdef __EMSCRIPTEN__
+static bool s_Sound = false;
+static bool s_SoundInitialized = false;
+#endif
 
 static th06_stage_end s_StageEnds[TH06_MAX_STAGES + 1];
 static i32 s_PlayingStage = 0;
@@ -113,6 +118,10 @@ extern "C" int th06_init(const char *game_dir, int render)
     s_Render = render != 0;
     if (s_Render)
     {
+#ifdef __EMSCRIPTEN__
+        // SDL would otherwise take every key press on the page; the page reads the keyboard itself.
+        SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
+#endif
         GameWindow::CreateGameWindow();
     }
     g_AnmManager = new AnmManager();
@@ -259,6 +268,7 @@ extern "C" int th06_step(unsigned short input)
     DrawFrame();
     if (s_Render)
     {
+#ifndef __EMSCRIPTEN__ // the page shows the canvas itself; reading every frame back would stall WebGL
         // Rows come back bottom-up from the framebuffer; flip them so the first row is the top.
         static u8 row[GAME_WINDOW_WIDTH * 4];
         g_GfxBackend->ReadPixels(0, 0, GAME_WINDOW_WIDTH, GAME_WINDOW_HEIGHT, s_FramePixels);
@@ -271,6 +281,7 @@ extern "C" int th06_step(unsigned short input)
             std::memcpy(bottom, row, sizeof(row));
         }
         s_HaveFrame = true;
+#endif
         g_Supervisor.viewport.x = 0;
         g_Supervisor.viewport.y = 0;
         g_Supervisor.viewport.width = GAME_WINDOW_WIDTH;
@@ -280,6 +291,17 @@ extern "C" int th06_step(unsigned short input)
         GameWindow::Present();
     }
     i32 res = g_Chain.RunCalcChain();
+#ifdef __EMSCRIPTEN__
+    if (s_Sound)
+    {
+        g_SoundPlayer.PlaySounds();
+        g_SoundPlayer.PumpAudio();
+    }
+    else
+    {
+        g_SoundPlayer.DropSounds();
+    }
+#endif
     s_Frame++;
     if (res == 0)
     {
@@ -558,6 +580,24 @@ extern "C" int th06_read_frame(unsigned char *out)
     }
     std::memcpy(out, s_FramePixels, sizeof(s_FramePixels));
     return 0;
+}
+
+extern "C" void th06_set_sound(int on)
+{
+#ifdef __EMSCRIPTEN__
+    if (on && !s_SoundInitialized && s_Render)
+    {
+        // The browser only lets audio start from a user gesture, which is when the page calls this.
+        s_SoundInitialized = g_SoundPlayer.InitializeDSound() == ZUN_SUCCESS;
+        if (s_SoundInitialized)
+        {
+            g_SoundPlayer.InitSoundBuffers();
+        }
+    }
+    s_Sound = on != 0 && s_SoundInitialized;
+#else
+    (void)on;
+#endif
 }
 
 extern "C" int th06_data_version(void)

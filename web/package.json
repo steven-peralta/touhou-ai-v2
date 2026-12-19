@@ -1,0 +1,13 @@
+{
+  "name": "touhou-ai-web",
+  "private": true,
+  "type": "module",
+  "description": "Web player: the EoSD engine and a trained policy running in the browser",
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "test": "node test/parity.mjs test/trace.json models/model.onnx"
+  },
+  "dependencies": {
+    "onnxruntime-web": "1.23.2"
+  }
+}
