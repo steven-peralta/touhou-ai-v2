@@ -29,3 +29,13 @@ res/game/
 demos_v1/
 best_model.zip
 .DS_Store
+# web player: built in the image, or served from outside it
+lib/th06/build/
+lib/th06/obj/
+lib/th06/web/obj/
+web/node_modules/
+web/engine/
+web/vendor/
+web/models/
+web/game/
+web/test/trace.json

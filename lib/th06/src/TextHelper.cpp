@@ -238,6 +238,12 @@ void TextHelper::RenderTextToTexture(i32 xPos, i32 yPos, i32 spriteWidth, i32 sp
     }
 #endif
     TTF_SetFontSize(g_Font, fontHeight * 2);
+    // The line must fit the strip copied below (fontHeight * 2 - 2 rows). MS Gothic's does; the
+    // fallback font's line is about 1.45 em high and lost its lower half, so it is set smaller.
+    if (TTF_FontHeight(g_Font) > fontHeight * 2 - 2)
+    {
+        TTF_SetFontSize(g_Font, fontHeight * 2 * (fontHeight * 2 - 2) / TTF_FontHeight(g_Font));
+    }
 
     finalCopySrc.x = 0;
     finalCopySrc.y = 0;

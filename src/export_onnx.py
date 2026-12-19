@@ -2,7 +2,8 @@
 
     python src/export_onnx.py <checkpoint>.zip web/models/<name>.onnx [--name "..."] [--action-repeat 2]
 
-Writes the .onnx and a .json beside it (what the page lists the model as and how to drive it). The
+Writes the .onnx and a .json beside it (what the page lists the model as and how to drive it), and
+index.json, the list of every model in that directory, which is what the page reads. The
 graph takes one agent step: the observation's entity tables with only their used rows (at least
 one), the five flat rows concatenated in sorted key order, and the LSTM states; it returns the
 action logits (direction 9, shoot 2, focus 2, bomb 2), the value estimate and the new states. After
@@ -169,7 +170,22 @@ def export(checkpoint, onnx_path, name=None, action_repeat=2):
     }
     with open(os.path.splitext(onnx_path)[0] + '.json', 'w') as f:
         json.dump(meta, f, indent=1)
+    write_index(os.path.dirname(os.path.abspath(onnx_path)))
     return meta, difference
+
+
+def write_index(directory):
+    """index.json, the list the page offers: every model in the directory, the most trained first."""
+    models = []
+    for file in sorted(os.listdir(directory)):
+        if file.endswith('.json') and file != 'index.json':
+            with open(os.path.join(directory, file)) as f:
+                meta = json.load(f)
+            if os.path.exists(os.path.join(directory, meta.get('file', ''))):
+                models.append(meta)
+    models.sort(key=lambda meta: -meta['steps'])
+    with open(os.path.join(directory, 'index.json'), 'w') as f:
+        json.dump(models, f, indent=1)
 
 
 if __name__ == '__main__':
