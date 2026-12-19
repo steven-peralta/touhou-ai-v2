@@ -96,6 +96,38 @@ python src/main.py --pretrain-only --pretrain-demos demos/replays --pretrain-epo
 ```
 Behavior-clones the demos into a new model (or the one given with `--load`) and saves it to `<output>/pretrained/pretrain-<time>.zip`, without starting PPO or wandb. Continue from it with `--train --load <zip>`, or look at it with `--reward-report` or `--record-video`. One epoch visits every 32-step window of the demos, so each step is seen 32 times per epoch; on the first run validation loss rose after the first epoch. A progress line is printed every minute.
 
+## Web player
+
+`web/` is a page that runs the game and a trained policy in the browser: the engine (`lib/th06`) compiled to WebAssembly and drawn with WebGL, the policy exported to ONNX and run with onnxruntime-web. Nothing runs on a server; the page needs the game's data files and the exported models served beside it.
+
+It plays one stage per episode as the gym does (Lunatic, Reimu A, stage practice start, the empty start and dialogue skipped) for the chosen stage (1-6), seed and lives. Beside the game it shows what the policy does: the 3x3 pad and the Z/⇧/X buttons are shaded by how likely the policy holds each key and outlined for the keys actually held, the curve is the value estimate, and "Policy" is the time one inference takes. "Actions" picks the most likely action of each branch (what the eval does) or samples them; "Play" hands the keys to you (arrows, Z, Shift, X) while the policy keeps watching; "Sound" plays the game's sound effects at 1× (no music: the game's MIDI and WAV music are not ported). Generated stages (stage 0) are not offered yet, since the generator is Python.
+
+Build and run it locally (needs the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html) and Node):
+```bash
+source <emsdk>/emsdk_env.sh
+make -C lib/th06/web -j8                 # web/engine/th06.js + th06.wasm
+cd web && npm ci && npm run vendor       # web/vendor: onnxruntime-web, and Noto Sans JP for the game's text
+mkdir -p game && cp ../res/game/*.DAT game/      # under the names CM.DAT ... TL.DAT
+python ../src/export_onnx.py <checkpoint>.zip models/<name>.onnx --name "<shown in the page>"
+python -m http.server 8000               # http://localhost:8000
+```
+`src/export_onnx.py` writes the model, a `.json` describing it and `models/index.json`, the list the page offers; it runs the exported graph against the checkpoint on random observations and fails if they differ. Pass `--action-repeat` if the checkpoint was not trained with 2.
+
+How the pieces are kept honest:
+
+- The WebAssembly build uses the same sources and float flags as the native library (`lib/th06/web/Makefile`), and plays the same game: `web/test/parity.mjs` replays a trace recorded natively and compares the score and the player's position after every agent step.
+- The policy's input is computed in the library (`th06_obs` in `lib/th06/src/headless/th06_obs.cpp`), not by the gym's Python. `src/web_check.py` plays stages with a checkpoint on the native engine and compares `th06_obs` with `TouhouGym._get_obs` at every step, so run it after changing the observation in either place:
+```bash
+python src/web_check.py --load <checkpoint>.zip --stages 1,6 --steps 1500 --trace web/test/trace.json
+cd web && node test/parity.mjs test/trace.json models/<name>.onnx     # the same game, observations and logits in WebAssembly
+```
+  On 2026-12-19 both passed for stages 1 and 6 (1,500 steps each): the observations were equal to within 7e-7, the WebAssembly game identical, the logits within 3e-5.
+- The episode logic (`web/js/env.js`: the skipped start, dialogue, the lives budget) is a port of `TouhouGym`'s; the same test covers it, since the trace's episodes must end where the gym's did.
+
+`web/Dockerfile` builds the page as a static site (nginx) without the game data or models; they are mounted at `/srv/game` and `/srv/models`. GitLab CI builds it when the player's sources change and pushes `registry.k9ros.ie/steven/touhou-ai-v2/web` from `main`; steven/infra `k8s/apps/touhou` serves it at `https://touhou.k9ros.ie` (LAN/VPN only) with the data from Garage.
+
+Changes to the engine for the browser, all under `__EMSCRIPTEN__`: sound effects are mixed from `th06_step` instead of a thread (`th06_set_sound`), the drawn frame is not read back, and SDL only takes keys aimed at the canvas.
+
 ## Runpod
 
 `runpod/rp.py` starts, watches and stops training on Runpod pods (any data center, one global volume for data and checkpoints, resume after restarts). See [runpod/README.md](runpod/README.md).

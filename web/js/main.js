@@ -30,6 +30,7 @@ let frameInStep = 0;
 let lastTime = 0;
 let owed = 0;                 // game frames due, fractional
 let nextEpisodeAt = 0;
+let startRequested = false;   // Start/Restart was pressed: the next tick starts an episode
 let values = [];
 let inferenceMs = 0;
 let fps = 0, fpsFrames = 0, fpsSince = 0;
@@ -108,9 +109,9 @@ async function selectModel() {
   return policies.get(meta.file);
 }
 
+// The caller holds `busy` (tick does), so no frame runs while the game is replaced.
 async function startEpisode() {
-  if (busy) return;
-  busy = true;
+  startRequested = false;
   try {
     policy = await selectModel();
     policy.reset();
@@ -129,8 +130,10 @@ async function startEpisode() {
     ui.pause.textContent = 'Pause';
     ui.start.textContent = 'Restart';
     ui.status.textContent = '';
-  } finally {
-    busy = false;
+  } catch (error) {
+    episode = null;
+    ui.status.textContent = String(error.message || error);
+    console.error(error);
   }
 }
 
@@ -181,18 +184,19 @@ async function tick(now) {
   requestAnimationFrame(tick);
   const elapsed = Math.min(now - lastTime, FRAME_MS * MAX_CATCH_UP_FRAMES);
   lastTime = now;
-  if (busy || !episode) return;
-  if (episode.done) {
-    if (nextEpisodeAt && now >= nextEpisodeAt) {
-      ui.seed.value = (Number(ui.seed.value) + 1) % 65536;
-      await startEpisode();
-    }
-    return;
-  }
-  if (paused) return;
-
+  if (busy) return;
   busy = true;
   try {
+    if (episode && episode.done && nextEpisodeAt && now >= nextEpisodeAt) {
+      ui.seed.value = (Number(ui.seed.value) + 1) % 65536;
+      startRequested = true;
+    }
+    if (startRequested) {
+      await startEpisode();
+      return;
+    }
+    if (!episode || episode.done || paused) return;
+
     const speed = ui.speed.value;
     let state = null;
     if (speed === 'max') {
@@ -297,7 +301,7 @@ function drawValues() {
 
 // --- controls ---
 
-ui.start.addEventListener('click', () => startEpisode());
+ui.start.addEventListener('click', () => { startRequested = true; });
 ui.pause.addEventListener('click', () => {
   paused = !paused;
   ui.pause.textContent = paused ? 'Resume' : 'Pause';
