@@ -118,6 +118,10 @@ extern "C" int th06_init(const char *game_dir, int render)
     s_Render = render != 0;
     if (s_Render)
     {
+#ifdef __EMSCRIPTEN__
+        // SDL would otherwise take every key press on the page; the page reads the keyboard itself.
+        SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#canvas");
+#endif
         GameWindow::CreateGameWindow();
     }
     g_AnmManager = new AnmManager();

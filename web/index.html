@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>touhou-ai</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div id="stage">
+    <canvas id="canvas" width="640" height="480" tabindex="0"></canvas>
+    <div id="overlay"><div id="overlay-text"></div><progress id="progress" max="1" value="0"></progress></div>
+  </div>
+  <aside>
+    <section class="controls">
+      <label>Model <select id="model"></select></label>
+      <label>Stage <select id="stage-select">
+        <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option>
+      </select></label>
+      <label>Seed <span class="row"><input id="seed" type="number" min="0" max="65535" value="1"><button id="dice" title="Random seed">⚄</button></span></label>
+      <label>Lives <select id="lives">
+        <option value="1" selected>1</option><option value="3">3</option><option value="0">∞</option>
+      </select></label>
+      <label>Actions <select id="actions">
+        <option value="likely" selected>Most likely</option><option value="sampled">Sampled</option>
+      </select></label>
+      <label>Speed <select id="speed">
+        <option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="max">Max</option>
+      </select></label>
+      <div class="row toggles">
+        <label class="check"><input id="loop" type="checkbox" checked> Loop</label>
+        <label class="check"><input id="sound" type="checkbox"> Sound</label>
+        <label class="check"><input id="takeover" type="checkbox"> Play</label>
+      </div>
+      <div class="row buttons">
+        <button id="start" class="primary" disabled>Start</button>
+        <button id="pause" disabled>Pause</button>
+      </div>
+    </section>
+    <section class="live">
+      <div id="status"></div>
+      <div class="pads">
+        <div id="dpad" class="dpad"></div>
+        <div class="keys">
+          <div class="key" id="key-shoot"><b>Z</b><i></i></div>
+          <div class="key" id="key-focus"><b>⇧</b><i></i></div>
+          <div class="key" id="key-bomb"><b>X</b><i></i></div>
+        </div>
+      </div>
+      <canvas id="value" width="560" height="120"></canvas>
+      <dl id="stats"></dl>
+    </section>
+  </aside>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
