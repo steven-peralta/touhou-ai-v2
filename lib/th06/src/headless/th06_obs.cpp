@@ -2,7 +2,7 @@
 //
 // This must give what TouhouGym._get_obs (src/touhou_gym.py) gives: the same features in the same
 // order, float32 arithmetic where numpy uses float32 and double where Python uses its own floats.
-// src/obs_check.py compares the two over whole episodes; run it after changing either.
+// src/web_check.py compares the two over whole episodes; run it after changing either.
 
 #include <algorithm>
 #include <cmath>

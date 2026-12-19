@@ -111,7 +111,7 @@ mkdir -p game && cp ../res/game/*.DAT game/      # under the names CM.DAT ... TL
 python ../src/export_onnx.py <checkpoint>.zip models/<name>.onnx --name "<shown in the page>"
 python -m http.server 8000               # http://localhost:8000
 ```
-`src/export_onnx.py` writes the model, a `.json` describing it and `models/index.json`, the list the page offers; it runs the exported graph against the checkpoint on random observations and fails if they differ. Pass `--action-repeat` if the checkpoint was not trained with 2.
+`src/export_onnx.py` (needs `onnx` and `onnxruntime`, both in `requirements.txt`) writes the model, a `.json` describing it and `models/index.json`, the list the page offers; it runs the exported graph against the checkpoint on random observations and fails if they differ. Pass `--action-repeat` if the checkpoint was not trained with 2.
 
 How the pieces are kept honest:
 
@@ -126,7 +126,7 @@ cd web && node test/parity.mjs test/trace.json models/<name>.onnx     # the same
 
 `web/Dockerfile` builds the page as a static site (nginx) without the game data or models; they are mounted at `/srv/game` and `/srv/models`. GitLab CI builds it when the player's sources change and pushes `registry.k9ros.ie/steven/touhou-ai-v2/web` from `main`; steven/infra `k8s/apps/touhou` serves it at `https://touhou.k9ros.ie` (LAN/VPN only) with the data from Garage.
 
-Changes to the engine for the browser, all under `__EMSCRIPTEN__`: sound effects are mixed from `th06_step` instead of a thread (`th06_set_sound`), the drawn frame is not read back, and SDL only takes keys aimed at the canvas.
+Changes to the engine for the browser, all under `__EMSCRIPTEN__`: sound effects are mixed from `th06_step` instead of a thread (`th06_set_sound`), the drawn frame is not read back, and SDL only takes keys aimed at the canvas. One change applies to every build: when the game's text is drawn with a font whose line is higher than 1 em (the Noto Sans JP fallback, not MS Gothic), the font is set smaller so the line fits the text strip instead of losing its lower half.
 
 ## Runpod
 

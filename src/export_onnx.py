@@ -134,6 +134,7 @@ def check(model, onnx_path, steps=24):
 
 
 def export(checkpoint, onnx_path, name=None, action_repeat=2):
+    import onnxruntime  # noqa: F401  (check() needs it: fail here, before anything is written)
     from sb3_contrib import RecurrentPPO
 
     model = RecurrentPPO.load(checkpoint, device='cpu')
