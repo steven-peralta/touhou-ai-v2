@@ -121,7 +121,7 @@ How the pieces are kept honest:
 python src/web_check.py --load <checkpoint>.zip --stages 1,6 --steps 1500 --trace web/test/trace.json
 cd web && node test/parity.mjs test/trace.json models/<name>.onnx     # the same game, observations and logits in WebAssembly
 ```
-  On 2026-12-19 both passed for stages 1 and 6 (1,500 steps each): the observations were equal to within 7e-7, the WebAssembly game identical, the logits within 3e-5.
+  On 2026-12-19 both passed for stages 1 and 6 (1,500 steps each): the observations were equal to within 7e-7, the WebAssembly game identical, the logits within 3e-5. On 2026-12-20, with the 2× Extra-stage checkpoint: the Extra stage and stage 6 (4,500 steps each, past the Extra midboss's spell cards and stage 6's 48-laser lattices), observations within 1.3e-6, the WebAssembly game identical, logits within 2e-4.
 - The episode logic (`web/js/env.js`: the skipped start, dialogue, the lives budget) is a port of `TouhouGym`'s; the same test covers it, since the trace's episodes must end where the gym's did.
 
 `web/Dockerfile` builds the page as a static site (nginx) without the game data or models; they are mounted at `/srv/game` and `/srv/models`. GitLab CI builds it when the player's sources change and pushes `registry.k9ros.ie/steven/touhou-ai-v2/web` from `main`; steven/infra `k8s/apps/touhou` serves it at `https://touhou.k9ros.ie` (LAN/VPN only) with the data from Garage.
