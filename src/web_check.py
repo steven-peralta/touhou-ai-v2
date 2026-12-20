@@ -21,7 +21,9 @@ import torch
 import touhou_gym
 from touhou_gym import TouhouGym
 
-OBS_TOLERANCE = 1e-6
+# numpy's float32 cos and sin differ from libm's in the last bit, and a laser's nearest point is a
+# position of a few hundred pixels divided by 48: two units in its last place are 1.3e-6.
+OBS_TOLERANCE = 1e-5
 
 _f32, _i32 = ctypes.c_float, ctypes.c_int32
 TABLES = (('bullets', 640, 17), ('lasers', 64, 11), ('enemies', 64, 5), ('items', 64, 4))

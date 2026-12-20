@@ -1,7 +1,9 @@
 """Gymnasium env for EoSD on the engine in lib/th06 (see th06_engine.py).
 
-One episode is one stage, started like the game's stage practice (Lunatic, Reimu A). Stage 0 is a
-generated stage (stage_gen.py): every episode a new one, drawn from the env's seeded generator. The
+One episode is one stage, started like the game's stage practice (Lunatic, Reimu A). Stage 7 is the
+Extra stage, at the game's Extra difficulty and started the same way (full power, the env's lives and
+bombs). Stage 0 is a generated stage (stage_gen.py): every episode a new one, drawn from the env's
+seeded generator. The
 engine keeps its state in globals, so there is one engine per process: every TouhouGym in a process
 shares it, and only the env that reset last may step.
 """
@@ -31,6 +33,8 @@ MENU = th06_engine.KEY_MENU
 DIRECTIONS = [0, UP, DOWN, LEFT, RIGHT, UP | LEFT, UP | RIGHT, DOWN | LEFT, DOWN | RIGHT]
 
 DIFFICULTY = 3  # Lunatic
+EXTRA_STAGE = 7
+EXTRA_DIFFICULTY = 4  # the only difficulty the Extra stage has
 SHOTTYPE = 0    # Reimu A
 START_BOMBS = 3
 
@@ -281,7 +285,8 @@ class TouhouGym(gymnasium.Env):
             seed = int(self.np_random.integers(0, 1 << 16))
         game_stage = self._load_stage()
         self.engine.set_bomb_refill(self.bomb_refill)
-        self.engine.start_game(game_stage, DIFFICULTY, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
+        difficulty = EXTRA_DIFFICULTY if game_stage == EXTRA_STAGE else DIFFICULTY
+        self.engine.start_game(game_stage, difficulty, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
                                seed=seed)
 
         # Fast-forward past the empty stretch before the first enemy
