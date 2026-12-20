@@ -738,8 +738,20 @@ ZunResult EclManager::RunEcl(Enemy *enemy)
                 csum = 0;
                 if (!g_GameManager.isInReplay)
                 {
-                    strcpy(local_70->name, instruction->args.spellcardStart.spellcardName);
-                    local_74 = strlen(local_70->name);
+                    // A spell card name of the Extra stage is 32 bytes long, as long as name[]: the original's
+                    // strcpy puts its terminator in the first byte of the field after it (unk_38). The same
+                    // bytes are written here without a call that a fortified libc aborts on.
+                    local_74 = strlen(instruction->args.spellcardStart.spellcardName);
+                    if (local_74 >= (i32)sizeof(local_70->name))
+                    {
+                        local_74 = sizeof(local_70->name);
+                        memcpy(local_70->name, instruction->args.spellcardStart.spellcardName, local_74);
+                        *(u8 *)&local_70->unk_38 = 0;
+                    }
+                    else
+                    {
+                        memcpy(local_70->name, instruction->args.spellcardStart.spellcardName, local_74 + 1);
+                    }
                     while (0 < local_74)
                     {
                         csum += local_70->name[--local_74];

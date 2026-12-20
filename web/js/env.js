@@ -1,11 +1,13 @@
 // One episode of the game as the gym plays it (src/touhou_gym.py): a stage started like stage
-// practice on Lunatic with Reimu A, the empty start skipped, dialogue played through with skip held,
+// practice on Lunatic with Reimu A (stage 7 is the Extra stage, at its own difficulty), the empty start skipped, dialogue played through with skip held,
 // and a budget of hits. No rewards: the page only watches.
 import { IN_GAME, KEY, PLAYER_DEAD } from './engine.js';
 
 export const DIRECTIONS = [0, KEY.UP, KEY.DOWN, KEY.LEFT, KEY.RIGHT, KEY.UP | KEY.LEFT, KEY.UP | KEY.RIGHT,
   KEY.DOWN | KEY.LEFT, KEY.DOWN | KEY.RIGHT];
 const DIFFICULTY = 3, SHOTTYPE = 0, START_BOMBS = 3;
+export const EXTRA_STAGE = 7;
+const EXTRA_DIFFICULTY = 4; // the only difficulty the Extra stage has
 const INVINCIBLE_LIVES = 8;
 const PRESPAWN_MAX_FRAMES = 2000, DIALOGUE_MAX_FRAMES = 3600;
 
@@ -26,7 +28,7 @@ export class Episode {
     this.lives = lives;
     this.expectedLives = lives <= 0 ? INVINCIBLE_LIVES : lives - 1;
     engine.setBombRefill(bombRefill);
-    engine.startGame(stage, DIFFICULTY, SHOTTYPE, this.expectedLives, START_BOMBS, seed);
+    engine.startGame(stage, stage === EXTRA_STAGE ? EXTRA_DIFFICULTY : DIFFICULTY, SHOTTYPE, this.expectedLives, START_BOMBS, seed);
     for (let i = 0; i < PRESPAWN_MAX_FRAMES; i++) {
       if (engine.step(0) !== IN_GAME) throw new Error(`stage ${stage} ended before it started`);
       if (engine.enemyCount() || engine.bulletCount()) break;
