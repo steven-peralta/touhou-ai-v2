@@ -126,6 +126,21 @@ cd web && node test/parity.mjs test/trace.json models/<name>.onnx     # the same
 
 `web/Dockerfile` builds the page as a static site (nginx) without the game data or models; they are mounted at `/srv/game` and `/srv/models`. GitLab CI builds it when the player's sources change and pushes `registry.k9ros.ie/steven/touhou-ai-v2/web` from `main`; steven/infra `k8s/apps/touhou` serves it at `https://touhou.k9ros.ie` (LAN/VPN only) with the data from Garage.
 
+### GitHub Pages
+
+`.github/workflows/pages.yml` publishes the same site to GitHub Pages (on pushes to `main` that touch the player, or by hand), without game data or models: the page reads `config.json` beside it for where they are, and the workflow writes that file from two repository variables.
+
+- **Repository settings:** Settings > Pages > Source = GitHub Actions. Settings > Secrets and variables > Actions > Variables: `WEB_GAME_URL` (the directory with `CM.DAT ED.DAT IN.DAT MD.DAT ST.DAT TL.DAT`) and `WEB_MODELS_URL` (the directory with `index.json` and the `.onnx`/`.json` files `src/export_onnx.py` writes), both `https://` addresses.
+- **The bucket** (any S3-compatible store or static host): those two directories readable by anyone, and CORS allowing `GET` from the site's origin (`https://<user>.github.io`, or the custom domain). For an S3 bucket the CORS configuration is:
+```json
+[{"AllowedOrigins": ["https://<user>.github.io"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["*"], "ExposeHeaders": ["Content-Length"], "MaxAgeSeconds": 86400}]
+```
+  `Content-Length` is exposed for the loading bar; without it the page still loads. Fill it with `aws s3 sync <dir> s3://<bucket>/game/` (and `models/`), or the store's own tool.
+- **What may go in a public bucket:** the six `.DAT` files of the original game are ZUN's (images, but also the stage scripts, sounds, music and text), so a public site needs data files you may publish. The engine reads the game's own formats: the files keep their names and the entries the game looks up.
+- The engine is GPL-3.0 (`lib/th06/LICENSE`): a public site built from it needs its source public too, which a public repository is.
+
+`web/config.json` in the repository points at the page's own `game/` and `models/`, which is what the cluster's image and a local `http.server` use.
+
 Changes to the engine for the browser, all under `__EMSCRIPTEN__`: sound effects are mixed from `th06_step` instead of a thread (`th06_set_sound`), the drawn frame is not read back, and SDL only takes keys aimed at the canvas. One change applies to every build: when the game's text is drawn with a font whose line is higher than 1 em (the Noto Sans JP fallback, not MS Gothic), the font is set smaller so the line fits the text strip instead of losing its lower half.
 
 ## Runpod

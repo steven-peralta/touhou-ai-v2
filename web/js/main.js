@@ -19,6 +19,7 @@ const ui = {
 };
 
 let engine = null;
+let config = null;             // loadConfig(): where the game data and the models are
 let models = [];              // the entries of models/index.json
 const policies = new Map();   // file -> Policy
 let policy = null;
@@ -44,7 +45,10 @@ function overlay(text, progress = null) {
 }
 
 async function fetchBytes(url, onProgress) {
-  const response = await fetch(url);
+  const response = await fetch(url).catch(() => {
+    // the browser does not say why: the host is down, or it does not allow this page's origin (CORS)
+    throw new Error(`${url} could not be fetched`);
+  });
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
   const total = Number(response.headers.get('content-length')) || 0;
   const reader = response.body.getReader();
@@ -66,16 +70,30 @@ async function fetchBytes(url, onProgress) {
   return bytes;
 }
 
+// Where the game's data files and the models are: config.json beside the page, with directories
+// relative to the page or full URLs on another host (which must allow this page's origin with
+// CORS). Without the file they are the page's own game/ and models/.
+async function loadConfig() {
+  const config = { game: 'game/', models: 'models/' };
+  const response = await fetch('config.json', { cache: 'no-cache' }).catch(() => null);
+  if (response && response.ok) Object.assign(config, await response.json());
+  for (const key of ['game', 'models']) {
+    config[key] = new URL(config[key].replace(/\/?$/, '/'), document.baseURI).href;
+  }
+  return config;
+}
+
 async function load() {
   overlay('Loading', 0);
+  config = await loadConfig();
   const done = new Array(DATA_FILES.length).fill(0);
   const report = () => ui.progress.value = done.reduce((a, b) => a + b, 0) / DATA_FILES.length;
   const [index, ...data] = await Promise.all([
-    fetch('models/index.json').then((r) => {
-      if (!r.ok) throw new Error(`models/index.json: ${r.status}`);
+    fetch(`${config.models}index.json`).then((r) => {
+      if (!r.ok) throw new Error(`${config.models}index.json: ${r.status}`);
       return r.json();
     }),
-    ...DATA_FILES.map((name, i) => fetchBytes(`game/${name}`, (received, total) => {
+    ...DATA_FILES.map((name, i) => fetchBytes(`${config.game}${name}`, (received, total) => {
       done[i] = total ? received / total : 0;
       report();
     })),
@@ -102,7 +120,7 @@ async function selectModel() {
   const meta = models.find((m) => m.file === ui.model.value);
   if (!policies.has(meta.file)) {
     ui.status.textContent = `Loading ${meta.name}`;
-    const bytes = await fetchBytes(`models/${meta.file}`, () => {});
+    const bytes = await fetchBytes(`${config.models}${meta.file}`, () => {});
     policies.set(meta.file, await Policy.load(ort, meta, bytes, { executionProviders: ['wasm'] }));
     ui.status.textContent = '';
   }
