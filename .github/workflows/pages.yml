@@ -1,0 +1,77 @@
+# Publishes the web player (web/) to GitHub Pages: the page, the engine as WebAssembly and
+# onnxruntime-web. The game's data files and the models are not part of the site; the page fetches
+# them from the bucket named by two repository variables (Settings > Secrets and variables >
+# Actions > Variables):
+#   WEB_GAME_URL    where CM.DAT ... TL.DAT are, e.g. https://<bucket host>/game/
+#   WEB_MODELS_URL  where index.json and the .onnx files are, e.g. https://<bucket host>/models/
+# The bucket must let anyone read those files and allow this site's origin with CORS (README,
+# "Web player"). Pages must be set to deploy from GitHub Actions (Settings > Pages > Source).
+name: Publish the web player to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - web/**
+      - lib/th06/**
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the bucket addresses
+        env:
+          WEB_GAME_URL: ${{ vars.WEB_GAME_URL }}
+          WEB_MODELS_URL: ${{ vars.WEB_MODELS_URL }}
+        run: |
+          for name in WEB_GAME_URL WEB_MODELS_URL; do
+            case "${!name}" in
+              https://*) ;;
+              *) echo "::error::repository variable $name is not set to an https:// address"; exit 1 ;;
+            esac
+          done
+
+      # The same build as the image the cluster runs (web/Dockerfile): the site is its /srv.
+      - name: Build the site
+        run: |
+          docker build -f web/Dockerfile -t touhou-ai-web .
+          id=$(docker create touhou-ai-web)
+          docker cp "$id":/srv site
+          docker rm "$id"
+          test -f site/index.html -a -f site/engine/th06.wasm -a -f site/vendor/ort/ort.wasm.min.mjs
+
+      - name: Point the page at the bucket
+        env:
+          WEB_GAME_URL: ${{ vars.WEB_GAME_URL }}
+          WEB_MODELS_URL: ${{ vars.WEB_MODELS_URL }}
+        run: |
+          jq -n --arg game "$WEB_GAME_URL" --arg models "$WEB_MODELS_URL" '{game: $game, models: $models}' > site/config.json
+          touch site/.nojekyll
+          cat site/config.json
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
