@@ -48,7 +48,8 @@ function digest(obs) {
 let failed = false;
 for (const recorded of trace.episodes) {
   const where = (i) => `stage ${recorded.stage} step ${i}`;
-  const episode = new Episode(engine, { stage: recorded.stage, seed: recorded.seed & 0xffff, lives: recorded.lives });
+  const episode = new Episode(engine, { stage: recorded.stage, seed: recorded.seed & 0xffff, lives: recorded.lives,
+    shottype: recorded.shottype ?? 0 });
   policy.reset();
   let worstObs = 0, worstLogit = 0, problem = null;
   for (let i = 0; i < recorded.steps.length && !problem; i++) {

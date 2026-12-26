@@ -96,7 +96,7 @@ def play(model, env, stage, seed, max_steps, trace):
         if terminated:
             break
     if trace is not None:
-        trace.append({'stage': stage, 'seed': seed, 'lives': env.lives, 'action_repeat': env.action_repeat,
+        trace.append({'stage': stage, 'seed': seed, 'lives': env.lives, 'shottype': env.shottype, 'action_repeat': env.action_repeat,
                       'steps': steps})
     return worst, info
 
@@ -108,6 +108,7 @@ if __name__ == '__main__':
     parser.add_argument('--steps', type=int, default=100000, help='agent steps per stage at most')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--lives', type=int, default=0, help='hits an episode survives (0 = invincible)')
+    parser.add_argument('--shottype', type=int, default=0, help='0 Reimu A, 1 Reimu B, 2 Marisa A, 3 Marisa B')
     parser.add_argument('--action-repeat', type=int, default=2)
     parser.add_argument('--game-res-path', default='./res/game/')
     parser.add_argument('--trace', help='write the steps to this file for web/test/parity.mjs')
@@ -116,7 +117,7 @@ if __name__ == '__main__':
     from sb3_contrib import RecurrentPPO
     model = RecurrentPPO.load(args.load, device='cpu')
     model.policy.set_training_mode(False)
-    env = TouhouGym(game_path=args.game_res_path, disable_render=True, lives=args.lives,
+    env = TouhouGym(game_path=args.game_res_path, disable_render=True, lives=args.lives, shottype=args.shottype,
                     action_repeat=args.action_repeat)
     env.engine.lib.th06_obs.argtypes = [ctypes.c_float, ctypes.POINTER(Observation)]
     env.engine.lib.th06_obs.restype = None

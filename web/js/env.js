@@ -1,11 +1,13 @@
 // One episode of the game as the gym plays it (src/touhou_gym.py): a stage started like stage
-// practice on Lunatic with Reimu A (stage 7 is the Extra stage, at its own difficulty), the empty start skipped, dialogue played through with skip held,
+// practice on Lunatic, with Reimu A unless another shot is chosen (stage 7 is the Extra stage, at its own difficulty), the empty start skipped, dialogue played through with skip held,
 // and a budget of hits. No rewards: the page only watches.
 import { IN_GAME, KEY, PLAYER_DEAD } from './engine.js';
 
 export const DIRECTIONS = [0, KEY.UP, KEY.DOWN, KEY.LEFT, KEY.RIGHT, KEY.UP | KEY.LEFT, KEY.UP | KEY.RIGHT,
   KEY.DOWN | KEY.LEFT, KEY.DOWN | KEY.RIGHT];
-const DIFFICULTY = 3, SHOTTYPE = 0, START_BOMBS = 3;
+const DIFFICULTY = 3, START_BOMBS = 3;
+// The character and shot, as the game numbers them. The models are trained with Reimu A.
+export const SHOTTYPES = ['Reimu A', 'Reimu B', 'Marisa A', 'Marisa B'];
 export const EXTRA_STAGE = 7;
 const EXTRA_DIFFICULTY = 4; // the only difficulty the Extra stage has
 const INVINCIBLE_LIVES = 8;
@@ -21,14 +23,16 @@ export function actionKeys([direction, shoot, focus, bomb]) {
 
 export class Episode {
   // lives: hits the episode survives before it ends (0 = invincible), as the gym's `lives`.
-  constructor(engine, { stage, seed, lives = 1, bombRefill = false }) {
+  // shottype: an index into SHOTTYPES.
+  constructor(engine, { stage, seed, lives = 1, shottype = 0, bombRefill = false }) {
     this.engine = engine;
     this.stage = stage;
     this.seed = seed;
     this.lives = lives;
+    this.shottype = shottype;
     this.expectedLives = lives <= 0 ? INVINCIBLE_LIVES : lives - 1;
     engine.setBombRefill(bombRefill);
-    engine.startGame(stage, stage === EXTRA_STAGE ? EXTRA_DIFFICULTY : DIFFICULTY, SHOTTYPE, this.expectedLives, START_BOMBS, seed);
+    engine.startGame(stage, stage === EXTRA_STAGE ? EXTRA_DIFFICULTY : DIFFICULTY, shottype, this.expectedLives, START_BOMBS, seed);
     for (let i = 0; i < PRESPAWN_MAX_FRAMES; i++) {
       if (engine.step(0) !== IN_GAME) throw new Error(`stage ${stage} ended before it started`);
       if (engine.enemyCount() || engine.bulletCount()) break;
