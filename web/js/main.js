@@ -1,7 +1,7 @@
 // The page: loads the game data and the models, then runs episodes with the policy choosing the keys.
 import * as ort from '../vendor/ort/ort.wasm.min.mjs';
 import { Engine, DATA_FILES, KEY } from './engine.js';
-import { Episode, DIRECTIONS, actionKeys } from './env.js';
+import { Episode, DIRECTIONS, SHOTTYPES, actionKeys } from './env.js';
 import { Policy } from './policy.js';
 
 const FRAME_MS = 1000 / 60;
@@ -13,7 +13,7 @@ const VALUE_HISTORY = 560;
 const $ = (id) => document.getElementById(id);
 const ui = {
   canvas: $('canvas'), overlay: $('overlay'), overlayText: $('overlay-text'), progress: $('progress'),
-  model: $('model'), stage: $('stage-select'), seed: $('seed'), dice: $('dice'), lives: $('lives'),
+  model: $('model'), stage: $('stage-select'), shot: $('shot'), seed: $('seed'), dice: $('dice'), lives: $('lives'),
   actions: $('actions'), speed: $('speed'), loop: $('loop'), sound: $('sound'), takeover: $('takeover'),
   start: $('start'), pause: $('pause'), status: $('status'), dpad: $('dpad'), value: $('value'), stats: $('stats'),
 };
@@ -136,7 +136,8 @@ async function startEpisode() {
     const seed = Math.min(Math.max(Number(ui.seed.value) | 0, 0), 65535);
     ui.seed.value = seed;
     engine.setSound(false); // the skipped start of the stage is silent
-    episode = new Episode(engine, { stage: Number(ui.stage.value), seed, lives: Number(ui.lives.value) });
+    episode = new Episode(engine, { stage: Number(ui.stage.value), seed, lives: Number(ui.lives.value),
+      shottype: Number(ui.shot.value) });
     applySound();
     values = [];
     frameInStep = 0;
@@ -341,6 +342,7 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('keyup', (event) => held.delete(event.code));
 window.addEventListener('blur', () => held.clear());
 
+SHOTTYPES.forEach((name, i) => ui.shot.add(new Option(name, i)));
 showKeys(0);
 requestAnimationFrame((now) => {
   lastTime = fpsSince = now;

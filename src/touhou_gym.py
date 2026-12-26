@@ -35,7 +35,7 @@ DIRECTIONS = [0, UP, DOWN, LEFT, RIGHT, UP | LEFT, UP | RIGHT, DOWN | LEFT, DOWN
 DIFFICULTY = 3  # Lunatic
 EXTRA_STAGE = 7
 EXTRA_DIFFICULTY = 4  # the only difficulty the Extra stage has
-SHOTTYPE = 0    # Reimu A
+SHOTTYPE = 0    # Reimu A; 1 = Reimu B, 2 = Marisa A, 3 = Marisa B
 START_BOMBS = 3
 
 MAX_BULLETS = 640
@@ -139,6 +139,7 @@ class TouhouGym(gymnasium.Env):
             self,
             game_path='./res/game/',
             stage_num=1,
+            shottype=SHOTTYPE,
             random_stage=False,
             stages=None,
             fps_limit=-1,
@@ -158,6 +159,9 @@ class TouhouGym(gymnasium.Env):
             generated_difficulty=1.0,
     ):
         """
+        shottype: the character and shot the env plays: 0 Reimu A (what the models are trained with),
+        1 Reimu B, 2 Marisa A, 3 Marisa B. The characters differ in speed and shot, not in the hitbox.
+
         lives: hits the episode survives before it ends. 0 = invincible (the episode never ends on a
         hit), 1 = mortal (the first hit ends it), N = the N-th hit ends it. Each hit that leaves
         lives to spare costs hit_penalty; the hit that ends the episode costs fatal_hit_penalty.
@@ -176,6 +180,9 @@ class TouhouGym(gymnasium.Env):
         setting they were first made with). A (low, high) pair draws each episode's from that range.
         """
         self.disable_render = disable_render
+        self.shottype = int(shottype)
+        if not 0 <= self.shottype <= 3:
+            raise ValueError(f'shottype {shottype}: 0 Reimu A, 1 Reimu B, 2 Marisa A, 3 Marisa B')
         self.lives = int(lives)
         self.render_mode = 'rgb_array'
         self.frame_time = 1.0 / fps_limit if fps_limit and fps_limit > 0 and not unlock_fps else 0.0
@@ -286,7 +293,7 @@ class TouhouGym(gymnasium.Env):
         game_stage = self._load_stage()
         self.engine.set_bomb_refill(self.bomb_refill)
         difficulty = EXTRA_DIFFICULTY if game_stage == EXTRA_STAGE else DIFFICULTY
-        self.engine.start_game(game_stage, difficulty, SHOTTYPE, lives=self.expected_lives, bombs=START_BOMBS,
+        self.engine.start_game(game_stage, difficulty, self.shottype, lives=self.expected_lives, bombs=START_BOMBS,
                                seed=seed)
 
         # Fast-forward past the empty stretch before the first enemy
